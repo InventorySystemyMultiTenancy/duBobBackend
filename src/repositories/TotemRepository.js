@@ -13,6 +13,8 @@ function mapTotem(row) {
     voiceEnabled: Boolean(row.voiceEnabled),
     sumupOperatorId: row.sumupOperatorId ?? null,
     stoneSerialNumber: row.stoneSerialNumber ?? null,
+    mpPosId: row.mpPosId ?? null,
+    mpPosExternalId: row.mpPosExternalId ?? null,
     createdAt: row.createdAt,
     updatedAt: row.updatedAt,
   };
@@ -52,6 +54,24 @@ export class TotemRepository {
     await prisma.$executeRaw`
       ALTER TABLE "Totem" ADD COLUMN IF NOT EXISTS "stoneSerialNumber" TEXT
     `;
+    // Caixa (POS) do totem no Mercado Pago; a Point do totem fica nele.
+    await prisma.$executeRaw`
+      ALTER TABLE "Totem" ADD COLUMN IF NOT EXISTS "mpPosId" TEXT
+    `;
+    await prisma.$executeRaw`
+      ALTER TABLE "Totem" ADD COLUMN IF NOT EXISTS "mpPosExternalId" TEXT
+    `;
+  }
+
+  async setMpPos(id, { mpPosId, mpPosExternalId }) {
+    await this.ensureTable();
+    const rows = await prisma.$queryRaw`
+      UPDATE "Totem"
+      SET "mpPosId" = ${mpPosId}, "mpPosExternalId" = ${mpPosExternalId}, "updatedAt" = NOW()
+      WHERE "id" = ${id}
+      RETURNING *
+    `;
+    return mapTotem(rows[0]);
   }
 
   async create({

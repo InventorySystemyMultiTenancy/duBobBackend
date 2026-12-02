@@ -13,7 +13,10 @@ export class TotemController {
     try {
       const data = createTotemSchema.parse(req.body);
       const totem = await totemService.create(data);
-      return res.status(201).json({ message: "Totem criado.", data: totem });
+      const message = totem.mpPosError
+        ? `Totem criado, mas o caixa do Mercado Pago não: ${totem.mpPosError}`
+        : "Totem criado com caixa no Mercado Pago.";
+      return res.status(201).json({ message, data: totem });
     } catch (error) {
       return this.#handleError(error, next);
     }
@@ -52,6 +55,24 @@ export class TotemController {
       return res.status(200).json({ message: "Totem atualizado.", data: totem });
     } catch (error) {
       return this.#handleError(error, next);
+    }
+  }
+
+  async createMpPos(req, res, next) {
+    try {
+      const totem = await totemService.createMpPos(req.params.totemId);
+      return res.status(200).json({ message: "Caixa criado no Mercado Pago.", data: totem });
+    } catch (error) {
+      return next(error);
+    }
+  }
+
+  async listMpTerminals(req, res, next) {
+    try {
+      const data = await totemService.listMpTerminals(req.params.totemId);
+      return res.status(200).json({ data });
+    } catch (error) {
+      return next(error);
     }
   }
 

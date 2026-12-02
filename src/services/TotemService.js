@@ -1,6 +1,10 @@
 import { Prisma } from "@prisma/client";
 import { AppError } from "../errors/AppError.js";
 import { TotemRepository } from "../repositories/TotemRepository.js";
+import {
+  MercadoPagoPointService,
+  terminalInTotemPos,
+} from "./MercadoPagoPointService.js";
 
 function isUniqueError(err) {
   return (
@@ -11,8 +15,32 @@ function isUniqueError(err) {
 }
 
 export class TotemService {
-  constructor(totemRepository = new TotemRepository()) {
+  constructor(
+    totemRepository = new TotemRepository(),
+    mercadoPagoPointService = new MercadoPagoPointService(),
+  ) {
     this.totemRepository = totemRepository;
+    this.mercadoPagoPointService = mercadoPagoPointService;
+  }
+
+  // Cria (ou reaproveita) o caixa do totem no Mercado Pago.
+  async createMpPos(id) {
+    const totem = await this.totemRepository.findById(id);
+    if (!totem) throw new AppError("Totem não encontrado.", 404);
+    if (totem.mpPosId) return totem;
+    const pos = await this.mercadoPagoPointService.createPosForTotem(totem);
+    return this.totemRepository.setMpPos(id, pos);
+  }
+
+  // Points da conta, marcando a que está no caixa deste totem.
+  async listMpTerminals(id) {
+    const totem = await this.totemRepository.findById(id);
+    if (!totem) throw new AppError("Totem não encontrado.", 404);
+    const terminals = await this.mercadoPagoPointService.listTerminals();
+    return terminals.map((terminal) => ({
+      ...terminal,
+      inThisPos: terminalInTotemPos(terminal, totem),
+    }));
   }
 
   buildSlug(number) {
@@ -27,8 +55,9 @@ export class TotemService {
     sumupOperatorId,
     stoneSerialNumber,
   }) {
+    let totem;
     try {
-      return await this.totemRepository.create({
+      totem = await this.totemRepository.create({
         name,
         number,
         slug: this.buildSlug(number),
@@ -42,6 +71,15 @@ export class TotemService {
         throw new AppError("Número de totem já cadastrado.", 409);
       }
       throw err;
+    }
+
+    // Todo totem nasce com um caixa no Mercado Pago. Se o MP falhar, o totem
+    // fica salvo e o caixa pode ser criado depois pela tela de totens.
+    try {
+      return await this.createMpPos(totem.id);
+    } catch (err) {
+      console.warn("[Totem] Caixa do Mercado Pago não criado:", err.message);
+      return { ...totem, mpPosError: err.message };
     }
   }
 

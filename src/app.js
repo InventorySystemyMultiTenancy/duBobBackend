@@ -24,6 +24,7 @@ import { deliveryFreightSchema } from "./validators/orderSchemas.js";
 import { emitChamarGarcom } from "./realtime/socketServer.js";
 import { AppSettingRepository } from "./repositories/AppSettingRepository.js";
 import { PaymentSettingsService } from "./services/PaymentSettingsService.js";
+import { MercadoPagoPointService } from "./services/MercadoPagoPointService.js";
 import { SumUpPaymentService } from "./services/SumUpPaymentService.js";
 import { StonePaymentService } from "./services/StonePaymentService.js";
 import { whatsappService } from "./services/WhatsappService.js";
@@ -55,6 +56,7 @@ const totemController = new TotemController();
 const expenseController = new ExpenseController();
 const appSettingRepository = new AppSettingRepository();
 const paymentSettingsService = new PaymentSettingsService();
+const mercadoPagoPointService = new MercadoPagoPointService(paymentSettingsService);
 const sumUpPaymentService = new SumUpPaymentService();
 // Retoma a consulta de vendas SumUp se o servidor reiniciou com pedidos aguardando.
 sumUpPaymentService
@@ -1030,6 +1032,49 @@ app.delete(
   authenticateToken,
   authorizeRoles("ADMIN"),
   (req, res, next) => totemController.delete(req, res, next),
+);
+// Caixa do totem no Mercado Pago e as Points da conta (marcando a do caixa)
+app.post(
+  "/api/totens/:totemId/mp-caixa",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  (req, res, next) => totemController.createMpPos(req, res, next),
+);
+app.get(
+  "/api/totens/:totemId/mp-maquininhas",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  (req, res, next) => totemController.listMpTerminals(req, res, next),
+);
+
+// Maquininhas Point da conta Mercado Pago
+app.get(
+  "/api/admin/settings/payment/mercadopago/terminals",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (_req, res, next) => {
+    try {
+      const data = await mercadoPagoPointService.listTerminals();
+      return res.status(200).json({ data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+app.post(
+  "/api/admin/settings/payment/mercadopago/terminals/:terminalId/pdv",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (req, res, next) => {
+    try {
+      await mercadoPagoPointService.activatePdv(req.params.terminalId);
+      return res.status(200).json({
+        message: "Modo integrado ativado. Reinicie a maquininha para aplicar.",
+      });
+    } catch (err) {
+      return next(err);
+    }
+  },
 );
 
 // Mesa: acesso publico por token (QR code)
