@@ -152,7 +152,16 @@ describe("OrderService", () => {
       upsertFromWebhook: vi.fn(async () => ({})),
     };
 
-    const service = new OrderService(orderRepository, {}, paymentRepository);
+    const paymentSettingsService = {
+      getMercadoPagoAccessToken: vi.fn(async () => "token-teste"),
+    };
+    const service = new OrderService(
+      orderRepository,
+      {},
+      paymentRepository,
+      {},
+      paymentSettingsService,
+    );
 
     const result = await service.handlePaymentWebhook({
       topic: "payment",

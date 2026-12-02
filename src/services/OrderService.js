@@ -453,7 +453,7 @@ export class OrderService {
     const label = PROVIDER_LABELS[refund.provedor] ?? refund.provedor;
     try {
       if (refund.provedor === "MERCADO_PAGO") {
-        const mpToken = process.env.MP_ACCESS_TOKEN;
+        const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
         if (!mpToken) throw new Error("Mercado Pago não configurado");
         const client = new MercadoPagoConfig({ accessToken: mpToken });
         // Mesma chave em toda tentativa: repetir não estorna duas vezes
@@ -574,7 +574,7 @@ export class OrderService {
       payload?.metadata?.order_id;
     let externalId = "";
 
-    const mpToken = process.env.MP_ACCESS_TOKEN;
+    const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
 
     if (isOrderWebhook) {
       // Nova API /v1/orders — o payload já tem tudo que precisamos
@@ -967,7 +967,7 @@ export class OrderService {
       return { orderId, paymentStatus: "APROVADO", alreadyPaid: true };
     }
 
-    const mpToken = process.env.MP_ACCESS_TOKEN;
+    const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
     if (!mpToken) throw new AppError("Mercado Pago não configurado.", 500);
 
     const client = new MercadoPagoConfig({ accessToken: mpToken });

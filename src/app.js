@@ -41,11 +41,6 @@ for (const key of REQUIRED_ENV) {
   }
 }
 
-if (!process.env.MP_WEBHOOK_SECRET) {
-  console.warn(
-    "[SECURITY] MP_WEBHOOK_SECRET não definido. Verificação HMAC do webhook desabilitada.",
-  );
-}
 // ─────────────────────────────────────────────────────────────────────────────
 
 const app = express();
@@ -850,6 +845,12 @@ app.put(
         stoneServiceRefererName: req.body?.stoneServiceRefererName,
         stonePaymentType: req.body?.stonePaymentType,
         sumupApiKey: req.body?.sumupApiKey,
+        mpAccessToken: req.body?.mpAccessToken,
+        mpPublicKey: req.body?.mpPublicKey,
+        mpClientId: req.body?.mpClientId,
+        mpClientSecret: req.body?.mpClientSecret,
+        mpPixPayerEmail: req.body?.mpPixPayerEmail,
+        mpWebhookSecret: req.body?.mpWebhookSecret,
       });
       return res
         .status(200)

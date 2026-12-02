@@ -30,6 +30,25 @@ const PROVIDER_KEYS = {
   online: "online_payment_provider",
 };
 const SUMUP_API_KEY = "sumup_api_key";
+
+// Mercado Pago: Access Token e Client Secret ficam criptografados no banco.
+const MP_ACCESS_TOKEN_KEY = "mp_access_token";
+const MP_PUBLIC_KEY_KEY = "mp_public_key";
+const MP_CLIENT_ID_KEY = "mp_client_id";
+const MP_CLIENT_SECRET_KEY = "mp_client_secret";
+const MP_PIX_PAYER_EMAIL_KEY = "mp_pix_payer_email";
+const MP_WEBHOOK_SECRET_KEY = "mp_webhook_secret";
+
+const readEncrypted = (setting) => {
+  const value = setting?.value?.trim();
+  if (!value) return "";
+  try {
+    return decryptSecret(value);
+  } catch {
+    console.warn("[PaymentSettings] Não foi possível ler um segredo do Mercado Pago.");
+    return "";
+  }
+};
 const SUMUP_MERCHANT_KEY = "sumup_merchant_code";
 
 // Só letras e números, fácil de digitar na maquininha.
@@ -84,6 +103,53 @@ export class PaymentSettingsService {
     };
   }
 
+  // Credenciais do Mercado Pago salvas na aba Pagamentos. O .env só é usado
+  // enquanto nada foi salvo no painel (ou se o banco estiver fora do ar).
+  async getMercadoPagoCredentials() {
+    let settings = [];
+    try {
+      settings = await Promise.all(
+        [
+          MP_ACCESS_TOKEN_KEY,
+          MP_PUBLIC_KEY_KEY,
+          MP_CLIENT_ID_KEY,
+          MP_CLIENT_SECRET_KEY,
+          MP_PIX_PAYER_EMAIL_KEY,
+          MP_WEBHOOK_SECRET_KEY,
+        ].map((key) => this.appSettingRepository.get(key)),
+      );
+    } catch (err) {
+      console.warn("[PaymentSettings] Falha ao ler credenciais do Mercado Pago:", err.message);
+    }
+    const [
+      tokenSetting,
+      publicKeySetting,
+      clientIdSetting,
+      clientSecretSetting,
+      emailSetting,
+      webhookSecretSetting,
+    ] = settings;
+    const dbWebhookSecret = readEncrypted(webhookSecretSetting);
+    const envWebhookSecret = process.env.MP_WEBHOOK_SECRET?.trim() || "";
+    const dbToken = readEncrypted(tokenSetting);
+    const envToken = process.env.MP_ACCESS_TOKEN?.trim() || "";
+    return {
+      accessToken: dbToken || envToken,
+      source: dbToken ? "painel" : envToken ? "env" : null,
+      publicKey: publicKeySetting?.value?.trim() || "",
+      clientId: clientIdSetting?.value?.trim() || "",
+      clientSecret: readEncrypted(clientSecretSetting),
+      pixPayerEmail:
+        emailSetting?.value?.trim() || process.env.MP_PIX_PAYER_EMAIL?.trim() || "",
+      webhookSecret: dbWebhookSecret || envWebhookSecret,
+      webhookSecretSource: dbWebhookSecret ? "painel" : envWebhookSecret ? "env" : null,
+    };
+  }
+
+  async getMercadoPagoAccessToken() {
+    return (await this.getMercadoPagoCredentials()).accessToken;
+  }
+
   async requireSumUpClient() {
     const { apiKey, merchantCode } = await this.getSumUpCredentials();
     if (!apiKey) throw new AppError("SumUp não configurada.", 500);
@@ -123,11 +189,12 @@ export class PaymentSettingsService {
   }
 
   async getAdminSettings() {
-    const [terminalProvider, onlineProvider, sumup, stone] = await Promise.all([
+    const [terminalProvider, onlineProvider, sumup, stone, mp] = await Promise.all([
       this.getProvider("terminal"),
       this.getProvider("online"),
       this.getSumUpCredentials(),
       this.getStoneCredentials(),
+      this.getMercadoPagoCredentials(),
     ]);
     return {
       terminalProvider,
@@ -139,7 +206,19 @@ export class PaymentSettingsService {
         serviceRefererName: stone.serviceRefererName,
         paymentType: stone.paymentType,
       },
-      mercadoPago: { configured: Boolean(process.env.MP_ACCESS_TOKEN) },
+      mercadoPago: {
+        // Access Token e Client Secret nunca saem do servidor.
+        configured: Boolean(mp.accessToken),
+        source: mp.source,
+        publicKey: mp.publicKey,
+        clientId: mp.clientId,
+        clientSecretConfigured: Boolean(mp.clientSecret),
+        pixPayerEmail: mp.pixPayerEmail,
+        webhookSecretConfigured: Boolean(mp.webhookSecret),
+        webhookSecretSource: mp.webhookSecretSource,
+        // Mesmo endereço enviado como notification_url nas cobranças.
+        webhookUrl: `${(process.env.BACKEND_URL || "https://dubobbackend.onrender.com").replace(/\/+$/, "")}/api/payments/webhook`,
+      },
       sumup: {
         configured: Boolean(sumup.apiKey),
         merchantCode: sumup.merchantCode,
@@ -155,7 +234,49 @@ export class PaymentSettingsService {
     stoneSecretKey,
     stoneServiceRefererName,
     stonePaymentType,
+    mpAccessToken,
+    mpPublicKey,
+    mpClientId,
+    mpClientSecret,
+    mpPixPayerEmail,
+    mpWebhookSecret,
   }) {
+    if (mpWebhookSecret !== undefined) {
+      const webhookSecret = String(mpWebhookSecret ?? "").trim();
+      await this.appSettingRepository.set(
+        MP_WEBHOOK_SECRET_KEY,
+        webhookSecret ? encryptSecret(webhookSecret) : "",
+      );
+    }
+    if (mpAccessToken !== undefined) {
+      const accessToken = String(mpAccessToken ?? "").trim();
+      if (accessToken) await this.#testMercadoPagoToken(accessToken);
+      await this.appSettingRepository.set(
+        MP_ACCESS_TOKEN_KEY,
+        accessToken ? encryptSecret(accessToken) : "",
+      );
+    }
+    if (mpClientSecret !== undefined) {
+      const clientSecret = String(mpClientSecret ?? "").trim();
+      await this.appSettingRepository.set(
+        MP_CLIENT_SECRET_KEY,
+        clientSecret ? encryptSecret(clientSecret) : "",
+      );
+    }
+    if (mpPublicKey !== undefined) {
+      await this.appSettingRepository.set(MP_PUBLIC_KEY_KEY, String(mpPublicKey ?? "").trim());
+    }
+    if (mpClientId !== undefined) {
+      await this.appSettingRepository.set(MP_CLIENT_ID_KEY, String(mpClientId ?? "").trim());
+    }
+    if (mpPixPayerEmail !== undefined) {
+      const email = String(mpPixPayerEmail ?? "").trim();
+      if (email && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+        throw new AppError("E-mail do pagador Pix inválido.", 422);
+      }
+      await this.appSettingRepository.set(MP_PIX_PAYER_EMAIL_KEY, email);
+    }
+
     if (stoneServiceRefererName !== undefined) {
       await this.appSettingRepository.set(
         STONE_REFERER_KEY,
@@ -216,10 +337,28 @@ export class PaymentSettingsService {
         throw new AppError("Cadastre a API key da SumUp antes de ativá-la.", 422);
       }
     }
-    if (provider === PAYMENT_PROVIDERS.MERCADO_PAGO && !process.env.MP_ACCESS_TOKEN) {
-      throw new AppError("Mercado Pago sem MP_ACCESS_TOKEN no servidor.", 422);
+    if (provider === PAYMENT_PROVIDERS.MERCADO_PAGO && !(await this.getMercadoPagoAccessToken())) {
+      throw new AppError("Cadastre o Access Token do Mercado Pago antes de ativá-lo.", 422);
     }
     await this.appSettingRepository.set(PROVIDER_KEYS[channel], provider);
+  }
+
+  // Confere o Access Token na API do Mercado Pago antes de salvar.
+  async #testMercadoPagoToken(accessToken) {
+    let response;
+    try {
+      response = await fetch("https://api.mercadopago.com/users/me", {
+        headers: { Authorization: `Bearer ${accessToken}` },
+      });
+    } catch {
+      throw new AppError("Não foi possível falar com o Mercado Pago. Tente de novo.", 502);
+    }
+    if (response.status === 401 || response.status === 403) {
+      throw new AppError("Access Token do Mercado Pago inválido.", 422);
+    }
+    if (!response.ok) {
+      throw new AppError(`Mercado Pago recusou o Access Token (HTTP ${response.status}).`, 422);
+    }
   }
 
   async listSumUpOperators() {

@@ -45,6 +45,7 @@ const montar = (order, { sumUpClient } = {}) => {
   const paymentRepository = { updateStatus: vi.fn(async () => ({})) };
   const paymentSettingsService = {
     requireSumUpClient: vi.fn(async () => ({ client: sumUpClient })),
+    getMercadoPagoAccessToken: vi.fn(async () => process.env.MP_ACCESS_TOKEN),
   };
   const service = new OrderService(
     orderRepository,

@@ -83,7 +83,7 @@ export class PaymentController {
         throw new AppError("Acesso negado.", 403);
       }
 
-      const accessToken = process.env.MP_ACCESS_TOKEN;
+      const accessToken = await paymentSettingsService.getMercadoPagoAccessToken();
       if (!accessToken) {
         throw new AppError("Mercado Pago não configurado.", 500);
       }
@@ -159,7 +159,7 @@ export class PaymentController {
         throw new AppError("Pedido já pago.", 409);
       }
 
-      const mpToken = process.env.MP_ACCESS_TOKEN;
+      const mpToken = await paymentSettingsService.getMercadoPagoAccessToken();
       if (!mpToken) throw new AppError("Mercado Pago não configurado.", 500);
 
       const client = new MercadoPagoConfig({ accessToken: mpToken });
@@ -170,7 +170,9 @@ export class PaymentController {
           transaction_amount: parseFloat(Number(order.total).toFixed(2)),
           payment_method_id: "pix",
           payer: {
-            email: process.env.MP_PIX_PAYER_EMAIL || "mesa@dubob.com",
+            email:
+              (await paymentSettingsService.getMercadoPagoCredentials()).pixPayerEmail ||
+              "mesa@dubob.com",
           },
           description: `Pedido Mesa #${order.id.slice(-6).toUpperCase()}`,
           external_reference: order.id,
@@ -259,7 +261,7 @@ export class PaymentController {
         !isSumUpIntent(order.terminalIntentId) &&
         !isStoneIntent(order.terminalIntentId)
       ) {
-        const mpToken0 = process.env.MP_ACCESS_TOKEN;
+        const mpToken0 = await paymentSettingsService.getMercadoPagoAccessToken();
         if (mpToken0) {
           try {
             // Cancela a MP Order anterior (se ainda estiver em estado cancelável)
@@ -299,7 +301,7 @@ export class PaymentController {
         throw new AppError("Mesa sem maquininha configurada.", 422);
       }
 
-      const mpToken = process.env.MP_ACCESS_TOKEN;
+      const mpToken = await paymentSettingsService.getMercadoPagoAccessToken();
       if (!mpToken) throw new AppError("Mercado Pago não configurado.", 500);
 
       // Nova API unificada do MP Point: POST /v1/orders
@@ -456,7 +458,7 @@ export class PaymentController {
         !isSumUpIntent(order.terminalIntentId) &&
         !isStoneIntent(order.terminalIntentId)
       ) {
-        const mpToken0 = process.env.MP_ACCESS_TOKEN;
+        const mpToken0 = await paymentSettingsService.getMercadoPagoAccessToken();
         if (mpToken0) {
           try {
             const cancelResp = await fetch(
@@ -487,7 +489,7 @@ export class PaymentController {
         }
       }
 
-      const mpToken = process.env.MP_ACCESS_TOKEN;
+      const mpToken = await paymentSettingsService.getMercadoPagoAccessToken();
       if (!mpToken) throw new AppError("Mercado Pago não configurado.", 500);
 
       const orderBody = {
@@ -601,7 +603,7 @@ export class PaymentController {
           console.warn("[cancelTotemTerminalPayment] SumUp:", e.message),
         );
       } else if (order.terminalIntentId) {
-        const mpToken = process.env.MP_ACCESS_TOKEN;
+        const mpToken = await paymentSettingsService.getMercadoPagoAccessToken();
         if (!mpToken) throw new AppError("Mercado Pago não configurado.", 500);
 
         const mpHeaders = {

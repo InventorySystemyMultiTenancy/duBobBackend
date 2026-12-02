@@ -2,6 +2,7 @@ import crypto from "crypto";
 import { ZodError } from "zod";
 import { AppError } from "../errors/AppError.js";
 import { OrderService } from "../services/OrderService.js";
+import { PaymentSettingsService } from "../services/PaymentSettingsService.js";
 import { STORE_LAT, STORE_LON } from "../services/DeliveryService.js";
 import {
   createCounterOrderSchema,
@@ -11,6 +12,7 @@ import {
 } from "../validators/orderSchemas.js";
 
 const orderService = new OrderService();
+const paymentSettingsService = new PaymentSettingsService();
 
 export class OrderController {
   async createCounterOrder(req, res, next) {
@@ -309,10 +311,15 @@ export class OrderController {
     console.log("[webhook] raw body:", JSON.stringify(req.body));
 
     // \u2500\u2500 Verifica\u00e7\u00e3o HMAC-SHA256 da assinatura do Mercado Pago \u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500\u2500
-    // MP_WEBHOOK_SECRET \u00e9 o "chave secreta" gerado no painel do MP para este webhook.
+    // A chave secreta \u00e9 a gerado no painel do MP para este webhook.
     // Formato do header: x-signature: ts=TIMESTAMP,v1=HMAC
     // Formato do template: id:{paymentId};request-id:{xRequestId};ts:{timestamp}
-    if (process.env.MP_WEBHOOK_SECRET) {
+    // A chave vem da aba Pagamentos (o .env fica de reserva).
+    const { webhookSecret } = await paymentSettingsService.getMercadoPagoCredentials();
+    if (!webhookSecret) {
+      console.warn("[webhook] Sem chave secreta do webhook: assinatura não verificada.");
+    }
+    if (webhookSecret) {
       const xSignature = req.headers["x-signature"] || "";
       const xRequestId = req.headers["x-request-id"] || "";
       const dataId =
@@ -330,7 +337,7 @@ export class OrderController {
         const receivedHmac = v1Part.slice(3);
         const template = `id:${dataId};request-id:${xRequestId};ts:${timestamp}`;
         const expectedHmac = crypto
-          .createHmac("sha256", process.env.MP_WEBHOOK_SECRET)
+          .createHmac("sha256", webhookSecret)
           .update(template)
           .digest("hex");
 
