@@ -103,6 +103,22 @@ export class TotemService {
     if (!totem || !totem.isActive) {
       throw new AppError("Totem não encontrado ou inativo.", 404);
     }
+    if (!totem.terminalId && totem.mpPosId) {
+      // Maquininha vinculada ao caixa do totem no app do Mercado Pago, mas
+      // ainda não salva aqui: usa a do caixa (se houver só uma) e salva.
+      try {
+        const inPos = (await this.mercadoPagoPointService.listTerminals()).filter(
+          (terminal) => terminalInTotemPos(terminal, totem),
+        );
+        if (inPos.length === 1) {
+          return await this.totemRepository.update(totem.id, {
+            terminalId: inPos[0].id,
+          });
+        }
+      } catch (err) {
+        console.warn("[Totem] Não deu para achar a maquininha do caixa:", err.message);
+      }
+    }
     if (!totem.terminalId && !totem.sumupOperatorId && !totem.stoneSerialNumber) {
       throw new AppError("Totem sem maquininha configurada.", 422);
     }
