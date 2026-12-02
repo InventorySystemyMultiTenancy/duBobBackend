@@ -129,10 +129,12 @@ export class AuthService {
     return this.#buildClientSession(user);
   }
 
-  async createTotemGuest({ name }) {
+  async createTotemGuest({ name } = {}) {
     const passwordHash = await bcrypt.hash(crypto.randomUUID(), 10);
     const user = await this.userRepository.create({
-      name,
+      // User.name é obrigatório no banco: sem nome fica vazio e as telas
+      // mostram "Cliente" (ou "PEDIDO N" na TV).
+      name: String(name ?? "").trim(),
       email: null,
       phone: null,
       cpf: null,

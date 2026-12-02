@@ -32,6 +32,7 @@ export const totemCpfSchema = z.object({
   cpf: z.string().min(11).max(14),
 });
 
+// Nome opcional no totem: sem nome, o pedido aparece como "Cliente" / "PEDIDO N".
 export const totemGuestSchema = z.object({
-  name: z.string().min(2).max(120),
+  name: z.string().trim().max(120).optional().default(""),
 });
