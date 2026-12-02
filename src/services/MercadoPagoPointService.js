@@ -1,4 +1,5 @@
 import { AppError } from "../errors/AppError.js";
+import { prisma } from "../lib/prisma.js";
 import { AppSettingRepository } from "../repositories/AppSettingRepository.js";
 import { PaymentSettingsService } from "./PaymentSettingsService.js";
 import { STORE_LAT, STORE_LON } from "./DeliveryService.js";
@@ -8,6 +9,10 @@ const MP_API = "https://api.mercadopago.com";
 // Loja do Dubob no Mercado Pago. Guardada com o user_id da conta: se o Access
 // Token mudar para outra conta, a loja é criada de novo nela.
 const MP_STORE_KEY = "mp_point_store";
+// Caixa do delivery: a maquininha que o motoboy leva fica nele.
+const MP_DELIVERY_POS_KEY = "mp_delivery_pos";
+const DELIVERY_POS_NAME = "Dubob Delivery";
+const DELIVERY_POS_EXTERNAL_ID = "DUBOBDELIVERY";
 const STORE_EXTERNAL_ID = "DUBOBLOJA";
 const STORE_LOCATION = {
   street_name: "Avenida XV de Novembro",
@@ -238,48 +243,145 @@ export class MercadoPagoPointService {
     }
   }
 
+  // Cria o caixa (POS) na loja; tenta as categorias até o MP aceitar.
+  async #createPos(name, externalId, storeId) {
+    const baseBody = {
+      name: String(name).slice(0, 44),
+      fixed_amount: false,
+      external_id: externalId,
+      store_id: Number(storeId),
+    };
+    let lastError = null;
+    for (const category of POS_CATEGORIES) {
+      const body = category ? { ...baseBody, category } : baseBody;
+      try {
+        return await this.#request("POST", "/pos", {
+          body,
+          headers: { "X-Idempotency-Key": `${externalId}-${category ?? "none"}` },
+        });
+      } catch (err) {
+        lastError = err;
+        const existing = await this.#findPos(externalId);
+        if (existing) return existing;
+        const detail = String(err?.detail ?? "").toLowerCase();
+        if (!detail.includes("category") && !detail.includes("mcc")) throw err;
+      }
+    }
+    throw lastError ?? new AppError("Não foi possível criar o caixa.", 502);
+  }
+
   // Caixa (POS) próprio do totem. Reaproveita se já existir no MP.
   async createPosForTotem(totem) {
     try {
       const store = await this.ensureStore();
       const externalId = normalizeId(`DUBOBTOTEM${totem.number}`, 39);
-      let pos = await this.#findPos(externalId);
-
-      if (!pos) {
-        const baseBody = {
-          name: String(totem.name || `Totem ${totem.number}`).slice(0, 44),
-          fixed_amount: false,
-          external_id: externalId,
-          store_id: Number(store.storeId),
-        };
-        let lastError = null;
-        for (const category of POS_CATEGORIES) {
-          const body = category ? { ...baseBody, category } : baseBody;
-          try {
-            pos = await this.#request("POST", "/pos", {
-              body,
-              headers: { "X-Idempotency-Key": `${externalId}-${category ?? "none"}` },
-            });
-            break;
-          } catch (err) {
-            lastError = err;
-            pos = await this.#findPos(externalId);
-            if (pos) break;
-            const detail = String(err?.detail ?? "").toLowerCase();
-            const categoryProblem =
-              detail.includes("category") || detail.includes("mcc");
-            if (!categoryProblem) throw err;
-          }
-        }
-        if (!pos) throw lastError ?? new AppError("Não foi possível criar o caixa.", 502);
-      }
-
+      const pos =
+        (await this.#findPos(externalId)) ??
+        (await this.#createPos(totem.name || `Totem ${totem.number}`, externalId, store.storeId));
       return {
         mpPosId: String(pos.id),
         mpPosExternalId: pos.external_id ?? externalId,
       };
     } catch (err) {
       throw this.#toAppError(err, "Erro ao criar o caixa no Mercado Pago.");
+    }
+  }
+
+  // Caixa do delivery salvo (sem chamar o MP): usado no webhook.
+  async getDeliveryPos() {
+    try {
+      const saved = await this.appSettingRepository.get(MP_DELIVERY_POS_KEY);
+      return saved?.value ? JSON.parse(saved.value) : null;
+    } catch {
+      return null;
+    }
+  }
+
+  // Pagamentos recebidos no caixa do delivery nos últimos dias, com o pedido
+  // em que o sistema deu baixa (quando deu).
+  async listDeliveryPayments(days = 2) {
+    const pos = await this.getDeliveryPos();
+    if (!pos) return { pos: null, payments: [] };
+    const range = Math.min(Math.max(Number(days) || 2, 1), 30);
+
+    let results = [];
+    try {
+      const query = new URLSearchParams({
+        sort: "date_created",
+        criteria: "desc",
+        range: "date_created",
+        begin_date: `NOW-${range}DAYS`,
+        end_date: "NOW",
+        pos_id: String(pos.posId),
+        limit: "100",
+      });
+      const data = await this.#request("GET", `/v1/payments/search?${query}`);
+      results = data?.results ?? [];
+    } catch (err) {
+      throw this.#toAppError(err, "Erro ao buscar os pagamentos do caixa.");
+    }
+
+    // O filtro pos_id do MP nem sempre é aplicado: confere aqui também.
+    const fromPos = results.filter((payment) => paymentIsFromPos(payment, pos));
+    const ids = fromPos.map((payment) => String(payment.id));
+    const linked = ids.length
+      ? await prisma.payment.findMany({
+          where: { externalId: { in: ids } },
+          select: {
+            externalId: true,
+            order: { select: { id: true, number: true, deliveryAddress: true } },
+          },
+        })
+      : [];
+    const orderByPayment = new Map(linked.map((row) => [row.externalId, row.order]));
+
+    return {
+      pos,
+      payments: fromPos.map((payment) => {
+        const order = orderByPayment.get(String(payment.id));
+        return {
+          id: String(payment.id),
+          date: payment.date_approved || payment.date_created,
+          amount: Number(payment.transaction_amount ?? 0),
+          status: payment.status,
+          statusDetail: payment.status_detail ?? null,
+          paymentType: payment.payment_type_id ?? null,
+          paymentMethod: payment.payment_method_id ?? null,
+          installments: payment.installments ?? null,
+          order: order
+            ? { id: order.id, number: order.number, address: order.deliveryAddress }
+            : null,
+        };
+      }),
+    };
+  }
+
+  // Usa o caixa "Dubob Delivery" se já existir na conta (criado pelo sistema
+  // ou à mão no Mercado Pago, com esse nome); senão cria.
+  async ensureDeliveryPos() {
+    try {
+      const store = await this.ensureStore();
+      let pos = await this.#findPos(DELIVERY_POS_EXTERNAL_ID);
+      if (!pos) {
+        const data = await this.#request("GET", "/pos?limit=100").catch(() => null);
+        pos =
+          (data?.results ?? []).find(
+            (item) => stripAccents(item?.name) === stripAccents(DELIVERY_POS_NAME),
+          ) ?? null;
+      }
+      if (!pos) {
+        pos = await this.#createPos(DELIVERY_POS_NAME, DELIVERY_POS_EXTERNAL_ID, store.storeId);
+      }
+      const result = {
+        userId: store.userId,
+        posId: String(pos.id),
+        posExternalId: pos.external_id ?? null,
+        name: pos.name ?? DELIVERY_POS_NAME,
+      };
+      await this.appSettingRepository.set(MP_DELIVERY_POS_KEY, JSON.stringify(result));
+      return result;
+    } catch (err) {
+      throw this.#toAppError(err, "Erro ao criar o caixa do delivery no Mercado Pago.");
     }
   }
 }
@@ -292,3 +394,27 @@ export const terminalInTotemPos = (terminal, totem) =>
         totem.mpPosExternalId &&
         terminal.externalPosId === totem.mpPosExternalId),
   );
+
+// Ids do caixa (POS) que aparecem no pagamento do MP, em qualquer nível do JSON.
+const POS_KEYS = new Set(["pos_id", "posid", "external_pos_id", "pos_external_id"]);
+export const collectPosIds = (value, found = new Set(), depth = 0) => {
+  if (!value || typeof value !== "object" || depth > 6) return found;
+  for (const [key, item] of Object.entries(value)) {
+    if (POS_KEYS.has(key.toLowerCase()) && (typeof item === "string" || typeof item === "number")) {
+      const text = String(item).trim();
+      if (text && !["null", "n/a", "undefined"].includes(text.toLowerCase())) found.add(text);
+    } else if (item && typeof item === "object") {
+      collectPosIds(item, found, depth + 1);
+    }
+  }
+  return found;
+};
+
+export const paymentIsFromPos = (paymentData, pos) => {
+  if (!pos) return false;
+  const ids = collectPosIds(paymentData);
+  return Boolean(
+    (pos.posId && ids.has(String(pos.posId))) ||
+      (pos.posExternalId && ids.has(String(pos.posExternalId))),
+  );
+};

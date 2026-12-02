@@ -1047,6 +1047,48 @@ app.get(
   (req, res, next) => totemController.listMpTerminals(req, res, next),
 );
 
+// Caixa "Dubob Delivery" no Mercado Pago (maquininha do motoboy)
+app.get(
+  "/api/admin/settings/payment/mercadopago/delivery-pos",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (_req, res, next) => {
+    try {
+      const data = await mercadoPagoPointService.getDeliveryPos();
+      return res.status(200).json({ data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+app.post(
+  "/api/admin/settings/payment/mercadopago/delivery-pos",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (_req, res, next) => {
+    try {
+      const data = await mercadoPagoPointService.ensureDeliveryPos();
+      return res.status(200).json({ message: "Caixa do delivery pronto.", data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
+app.get(
+  "/api/admin/settings/payment/mercadopago/delivery-pos/payments",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (req, res, next) => {
+    try {
+      const data = await mercadoPagoPointService.listDeliveryPayments(req.query.days);
+      return res.status(200).json({ data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
 // Maquininhas Point da conta Mercado Pago
 app.get(
   "/api/admin/settings/payment/mercadopago/terminals",

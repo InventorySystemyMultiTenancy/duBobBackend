@@ -16,6 +16,19 @@ import { ExpenseService } from "./ExpenseService.js";
 import { DeliveryService } from "./DeliveryService.js";
 import { PaymentSettingsService } from "./PaymentSettingsService.js";
 import {
+  MercadoPagoPointService,
+  paymentIsFromPos,
+} from "./MercadoPagoPointService.js";
+
+// Forma de pagamento gravada no pedido quando a maquininha do delivery cobra.
+const MP_PAYMENT_TYPE_METHOD = {
+  credit_card: "CREDITO",
+  debit_card: "DEBITO",
+  prepaid_card: "DEBITO",
+  bank_transfer: "PIX",
+  account_money: "PIX",
+};
+import {
   EXTERNAL_MOTOBOY_ID,
   isExternalMotoboy,
 } from "../lib/externalMotoboy.js";
@@ -168,7 +181,9 @@ export class OrderService {
     paymentRepository = null,
     expenseService = new ExpenseService(),
     paymentSettingsService = new PaymentSettingsService(),
+    mercadoPagoPointService = new MercadoPagoPointService(),
   ) {
+    this.mercadoPagoPointService = mercadoPagoPointService;
     this.orderRepository = orderRepository;
     this.paymentRepository =
       paymentRepository ?? productRepositoryOrPaymentRepository;
@@ -573,6 +588,7 @@ export class OrderService {
       payload?.data?.metadata?.order_id ??
       payload?.metadata?.order_id;
     let externalId = "";
+    let deliveryMatch = null;
 
     const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
 
@@ -746,6 +762,10 @@ export class OrderService {
               }
             }
           }
+          if (!orderId && providerStatus === "approved") {
+            deliveryMatch = await this.#matchDeliveryPayment(paymentData);
+            orderId = deliveryMatch?.orderId ?? orderId;
+          }
         } catch (e) {
           console.error("[webhook] Falha ao buscar payment legado:", e.message);
         }
@@ -876,6 +896,10 @@ export class OrderService {
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
           orderId = orderId || paymentData.external_reference;
           externalId = String(paymentData.id ?? rawPaymentId);
+          if (!orderId && providerStatus === "approved") {
+            deliveryMatch = await this.#matchDeliveryPayment(paymentData);
+            orderId = deliveryMatch?.orderId ?? orderId;
+          }
         } catch {
           // fall through with defaults
         }
@@ -911,7 +935,15 @@ export class OrderService {
       amount: order.total,
     });
 
-    await this.orderRepository.updatePaymentStatus(orderId, paymentStatus);
+    if (deliveryMatch?.paymentMethod) {
+      await this.orderRepository.updatePaymentStatus(
+        orderId,
+        paymentStatus,
+        deliveryMatch.paymentMethod,
+      );
+    } else {
+      await this.orderRepository.updatePaymentStatus(orderId, paymentStatus);
+    }
     console.log(
       `[webhook] ✅ Pedido ${orderId} atualizado para paymentStatus=${paymentStatus} (providerStatus=${providerStatus})`,
     );
@@ -926,6 +958,42 @@ export class OrderService {
       orderId,
       paymentStatus,
     };
+  }
+
+  // Pagamento feito direto na maquininha do caixa "Dubob Delivery": dá baixa
+  // no pedido de delivery "pagar na entrega" com o mesmo valor. Só quando há
+  // um único candidato (ou um único já saiu para entrega) para não errar.
+  async #matchDeliveryPayment(paymentData) {
+    try {
+      const pos = await this.mercadoPagoPointService?.getDeliveryPos?.();
+      if (!pos || !paymentIsFromPos(paymentData, pos)) return null;
+      const amount = paymentData?.transaction_amount;
+      if (amount == null) return null;
+
+      const candidates =
+        (await this.orderRepository.findPendingDeliveryOrdersByAmount?.(toCents(amount))) ?? [];
+      let chosen = candidates.length === 1 ? candidates[0] : null;
+      if (!chosen && candidates.length > 1) {
+        const outForDelivery = candidates.filter((item) => item.status === "SAIU_PARA_ENTREGA");
+        if (outForDelivery.length === 1) chosen = outForDelivery[0];
+      }
+      if (!chosen) {
+        console.warn(
+          `[webhook] Maquininha do delivery: R$ ${amount} com ${candidates.length} pedido(s) pendente(s) desse valor — sem baixa automática.`,
+        );
+        return null;
+      }
+      console.log(
+        `[webhook] Maquininha do delivery: R$ ${amount} -> pedido ${chosen.id}`,
+      );
+      return {
+        orderId: chosen.id,
+        paymentMethod: MP_PAYMENT_TYPE_METHOD[paymentData?.payment_type_id] ?? "CREDITO",
+      };
+    } catch (err) {
+      console.warn("[webhook] Falha ao casar pagamento do delivery:", err.message);
+      return null;
+    }
   }
 
   async adminSetPaymentStatus(orderId, paymentStatus, paymentMethod) {

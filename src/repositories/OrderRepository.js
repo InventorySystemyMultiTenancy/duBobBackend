@@ -494,6 +494,28 @@ export class OrderRepository {
    * cujo total bate com o valor do pagamento aprovado.
    * Usado como fallback quando o MP não retorna external_reference.
    */
+  /**
+   * Pedidos de delivery "pagar na entrega" (maquininha do motoboy) ainda
+   * pendentes com este valor, das últimas 24h.
+   */
+  async findPendingDeliveryOrdersByAmount(amountCents) {
+    const amountDecimal = (amountCents / 100).toFixed(2);
+    return prisma.$queryRaw`
+      SELECT id, status::text AS status, "userId", total
+      FROM "Order"
+      WHERE "paymentStatus" = 'PENDENTE'
+        AND "paymentMethod" = 'PRESENCIAL'
+        AND "isPickup" = false
+        AND "mesaId" IS NULL
+        AND "comandaId" IS NULL
+        AND "externalSource" IS NULL
+        AND status::text <> 'CANCELADO'
+        AND ROUND(total::numeric, 2) = ${parseFloat(amountDecimal)}
+        AND "createdAt" >= NOW() - INTERVAL '24 hours'
+      ORDER BY "createdAt" DESC
+    `;
+  }
+
   async findPendingTerminalOrderByAmount(amountCents) {
     const amountDecimal = (amountCents / 100).toFixed(2);
     const rows = await prisma.$queryRaw`
