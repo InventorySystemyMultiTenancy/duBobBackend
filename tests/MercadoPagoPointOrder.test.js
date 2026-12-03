@@ -23,7 +23,20 @@ const jsonResponse = (status, body) => ({
   json: async () => body,
 });
 
-const montar = (order) => {
+const TERMINAL_TOTEM1 = "NEWLAND_N950__N950NCB801293324";
+const TERMINAL_TOTEM2 = "NEWLAND_N950__N950NCB809999999";
+
+// Order do MP como a API devolve (GET /v1/orders/{id}).
+const mpOrder = (pedido, overrides = {}) => ({
+  id: MP_ORDER,
+  status: "processed",
+  external_reference: pedido.id,
+  total_amount: String(pedido.total),
+  config: { point: { terminal_id: TERMINAL_TOTEM1 } },
+  ...overrides,
+});
+
+const montar = (order, { terminals = [] } = {}) => {
   let current = { ...order };
   const orderRepository = {
     findById: vi.fn(async () => current),
@@ -40,12 +53,14 @@ const montar = (order) => {
   const paymentSettingsService = {
     getMercadoPagoAccessToken: vi.fn(async () => "token-teste"),
   };
+  const mercadoPagoPointService = { listTerminals: vi.fn(async () => terminals) };
   const service = new OrderService(
     orderRepository,
     {},
     paymentRepository,
     {},
     paymentSettingsService,
+    mercadoPagoPointService,
   );
   return { service, orderRepository, paymentRepository };
 };
@@ -60,6 +75,14 @@ const pedidoTotem = (overrides = {}) => ({
   terminalIntentId: MP_ORDER,
   externalSource: null,
   payment: null,
+  externalPayload: {
+    totemMaquininha: {
+      totemId: "totem-1",
+      terminalId: TERMINAL_TOTEM1,
+      mpPosId: "111",
+      mpOrderId: MP_ORDER,
+    },
+  },
   ...overrides,
 });
 
@@ -74,7 +97,7 @@ describe("maquininha Mercado Pago Point (API de Orders)", () => {
   it("aprova o pedido consultando o MP quando o webhook não chegou", async () => {
     const pedido = pedidoTotem();
     fetch.mockResolvedValue(
-      jsonResponse(200, { id: MP_ORDER, status: "processed", external_reference: pedido.id }),
+      jsonResponse(200, mpOrder(pedido)),
     );
     const { service, orderRepository } = montar(pedido);
 
@@ -108,7 +131,7 @@ describe("maquininha Mercado Pago Point (API de Orders)", () => {
   it("aviso no formato IPN (topic=order&id=ORD...) aprova pelo status do MP", async () => {
     const pedido = pedidoTotem();
     fetch.mockResolvedValue(
-      jsonResponse(200, { id: MP_ORDER, status: "processed", external_reference: pedido.id }),
+      jsonResponse(200, mpOrder(pedido)),
     );
     const { service, orderRepository } = montar(pedido);
 
@@ -132,6 +155,69 @@ describe("maquininha Mercado Pago Point (API de Orders)", () => {
     });
 
     expect(orderRepository.updatePaymentStatus).toHaveBeenCalledWith(pedido.id, "PENDENTE");
+  });
+
+  it("não aprova pagamento feito na maquininha de outro totem", async () => {
+    const pedido = pedidoTotem();
+    fetch.mockResolvedValue(
+      jsonResponse(200, mpOrder(pedido, { config: { point: { terminal_id: TERMINAL_TOTEM2 } } })),
+    );
+    const { service, orderRepository, paymentRepository } = montar(pedido);
+
+    const result = await service.getOrderById(pedido.id);
+
+    expect(orderRepository.updatePaymentStatus).not.toHaveBeenCalled();
+    expect(paymentRepository.upsertFromWebhook).not.toHaveBeenCalled();
+    expect(result.paymentStatus).toBe("PENDENTE");
+  });
+
+  it("não aprova se a maquininha não está no caixa do totem", async () => {
+    const pedido = pedidoTotem();
+    fetch.mockResolvedValue(jsonResponse(200, mpOrder(pedido)));
+    const { service, orderRepository } = montar(pedido, {
+      terminals: [{ id: TERMINAL_TOTEM1, posId: "222" }],
+    });
+
+    await service.handlePaymentWebhook({ type: "order", data: { id: MP_ORDER } });
+
+    expect(orderRepository.updatePaymentStatus).not.toHaveBeenCalled();
+  });
+
+  it("aprova quando a maquininha está no caixa do totem", async () => {
+    const pedido = pedidoTotem();
+    fetch.mockResolvedValue(jsonResponse(200, mpOrder(pedido)));
+    const { service, orderRepository } = montar(pedido, {
+      terminals: [{ id: TERMINAL_TOTEM1, posId: "111" }],
+    });
+
+    await service.handlePaymentWebhook({ type: "order", data: { id: MP_ORDER } });
+
+    expect(orderRepository.updatePaymentStatus).toHaveBeenCalledWith(pedido.id, "APROVADO");
+  });
+
+  it("não aprova se o valor pago é diferente do pedido", async () => {
+    const pedido = pedidoTotem();
+    fetch.mockResolvedValue(jsonResponse(200, mpOrder(pedido, { total_amount: "1.00" })));
+    const { service, orderRepository } = montar(pedido);
+
+    await service.handlePaymentWebhook({ type: "order", data: { id: MP_ORDER } });
+
+    expect(orderRepository.updatePaymentStatus).not.toHaveBeenCalled();
+  });
+
+  it("não aprova aviso de outra cobrança da conta (outro totem/caixa)", async () => {
+    const pedido = pedidoTotem();
+    // Aviso aponta para este pedido, mas o totem mandou a cobrança MP_ORDER.
+    fetch.mockResolvedValue(
+      jsonResponse(200, mpOrder(pedido, { id: "ORD99OUTRA", config: { point: { terminal_id: TERMINAL_TOTEM2 } } })),
+    );
+    const { service, orderRepository } = montar(
+      pedidoTotem({ id: pedido.id, terminalIntentId: "ORD99OUTRA" }),
+    );
+
+    await service.handlePaymentWebhook({ type: "order", data: { id: "ORD99OUTRA" } });
+
+    expect(orderRepository.updatePaymentStatus).not.toHaveBeenCalled();
   });
 
   it("cancelar pedido pago na maquininha estorna a order no MP", async () => {

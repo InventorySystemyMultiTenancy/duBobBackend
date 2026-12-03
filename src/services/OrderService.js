@@ -18,6 +18,7 @@ import { PaymentSettingsService } from "./PaymentSettingsService.js";
 import {
   MercadoPagoPointService,
   paymentIsFromPos,
+  terminalInTotemPos,
 } from "./MercadoPagoPointService.js";
 
 // Forma de pagamento gravada no pedido quando a maquininha do delivery cobra.
@@ -1003,6 +1004,19 @@ export class OrderService {
       throw new AppError("Pedido não encontrado para o webhook recebido.", 404);
     }
 
+    // Pedido do totem: só aprova se o pagamento veio da maquininha e do caixa
+    // daquele totem (pode haver vários totens na mesma conta do MP).
+    if (paymentStatus === "APROVADO" && order.externalPayload?.totemMaquininha) {
+      const check = await this.#checkTotemTerminal(order, mpToken);
+      if (!check.ok) {
+        console.warn(
+          `[webhook] Pedido ${orderId} NÃO aprovado: ${check.reason}. Payload:`,
+          JSON.stringify(payload),
+        );
+        return { orderId, paymentStatus: order.paymentStatus, ignored: true, reason: check.reason };
+      }
+    }
+
     await this.paymentRepository.upsertFromWebhook({
       orderId,
       externalId: externalId || null,
@@ -1639,6 +1653,62 @@ export class OrderService {
       return (await this.orderRepository.findById(orderId)) ?? order;
     }
     return order;
+  }
+
+  // Confere na API do MP a cobrança que o totem mandou para a maquininha:
+  // tem que ser a mesma order, aprovada, na maquininha e no caixa do totem e
+  // com o valor do pedido. Qualquer dúvida = não aprova (a reserva tenta de novo).
+  async #checkTotemTerminal(order, mpToken) {
+    const expected = order.externalPayload?.totemMaquininha ?? {};
+    const mpOrderId = order.terminalIntentId;
+    if (!isMercadoPagoOrderId(mpOrderId)) {
+      return { ok: false, reason: "pedido do totem sem cobrança da maquininha" };
+    }
+    if (expected.mpOrderId && expected.mpOrderId !== mpOrderId) {
+      return { ok: false, reason: "cobrança diferente da enviada pelo totem" };
+    }
+    const mpOrder = await this.#fetchMercadoPagoOrder(mpOrderId, mpToken);
+    if (!mpOrder) return { ok: false, reason: "não deu para consultar a cobrança no MP" };
+    if (mpOrder.status !== "processed") {
+      return { ok: false, reason: `cobrança no MP está ${mpOrder.status}` };
+    }
+    if (mpOrder.external_reference && mpOrder.external_reference !== order.id) {
+      return { ok: false, reason: "cobrança do MP é de outro pedido" };
+    }
+
+    const terminalId = String(mpOrder.config?.point?.terminal_id ?? "");
+    if (
+      !terminalId ||
+      !expected.terminalId ||
+      terminalId.toUpperCase() !== String(expected.terminalId).toUpperCase()
+    ) {
+      return {
+        ok: false,
+        reason: `pago na maquininha ${terminalId || "?"}, esperado ${expected.terminalId || "?"}`,
+      };
+    }
+
+    const paid = Number(
+      mpOrder.total_paid_amount ??
+        mpOrder.total_amount ??
+        mpOrder.transactions?.payments?.[0]?.amount,
+    );
+    if (Number.isFinite(paid) && toCents(paid) !== toCents(order.total)) {
+      return { ok: false, reason: `valor pago R$ ${paid} diferente do pedido R$ ${order.total}` };
+    }
+
+    if (expected.mpPosId || expected.mpPosExternalId) {
+      const terminals = await this.mercadoPagoPointService
+        ?.listTerminals?.()
+        .catch(() => null);
+      const terminal = terminals?.find(
+        (item) => String(item.id).toUpperCase() === terminalId.toUpperCase(),
+      );
+      if (terminal && !terminalInTotemPos(terminal, expected)) {
+        return { ok: false, reason: `maquininha ${terminalId} não está no caixa do totem` };
+      }
+    }
+    return { ok: true };
   }
 
   async #fetchMercadoPagoOrder(mpOrderId, mpToken) {

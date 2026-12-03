@@ -538,6 +538,18 @@ export class PaymentController {
 
       if (mpOrder.id) {
         await orderRepository.saveTerminalIntentId(order.id, mpOrder.id);
+        // Guarda qual maquininha/caixa do totem cobrou: a aprovação só vale
+        // se o pagamento vier dela (ver OrderService.#checkTotemTerminal).
+        await orderRepository.mergeExternalPayload(order.id, {
+          totemMaquininha: {
+            totemId: totem?.id ?? null,
+            totemName: totem?.name ?? null,
+            terminalId,
+            mpPosId: totem?.mpPosId ?? null,
+            mpPosExternalId: totem?.mpPosExternalId ?? null,
+            mpOrderId: mpOrder.id,
+          },
+        });
       }
 
       return res.status(200).json({
