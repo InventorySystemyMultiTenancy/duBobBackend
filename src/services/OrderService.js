@@ -1342,10 +1342,15 @@ export class OrderService {
   }
 
   async listOrderHistory({ clientName, dateFrom, dateTo } = {}) {
-    return this.orderRepository.findAllHistory({
+    const orders = await this.orderRepository.findAllHistory({
       clientName,
       dateFrom,
       dateTo,
+    });
+    // O histórico também cancela/estorna: avisa se o estorno é automático.
+    return (orders ?? []).map((o) => {
+      const refund = getRefundInfo(o);
+      return { ...o, estorno: refund && { tipo: refund.tipo, provedor: refund.provedor } };
     });
   }
 
