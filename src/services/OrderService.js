@@ -122,14 +122,29 @@ const isMercadoPagoInternalReference = (value) =>
 const PAID_COMPLEMENT_CATEGORIES = [
   "complemento milkshake",
   "complemento acai premium",
+  "complemento acai sugestao",
 ];
 
-function isPaidComplementCategory(category) {
-  const normalized = String(category ?? "")
+const normalizeCategory = (category) =>
+  String(category ?? "")
     .toLowerCase()
     .normalize("NFD")
     .replace(/[̀-ͯ]/g, "");
+
+function isPaidComplementCategory(category) {
+  const normalized = normalizeCategory(category);
   return PAID_COMPLEMENT_CATEGORIES.some((needle) => normalized.includes(needle));
+}
+
+// Açaí puro: nenhum complemento incluso. Os complementos que no outro açaí são
+// inclusos ("complemento acai") são cobrados um a um pelo preço deste adicional.
+const ACAI_PURO_PRODUCT_ID = "db_acai_puro";
+const ACAI_PURO_COMPLEMENT_ADDON_ID = "db_addon_acai_complemento_puro";
+const ACAI_PURO_COMPLEMENT_DEFAULT_PRICE = 2.5;
+
+function isIncludedAcaiComplementCategory(category) {
+  const normalized = normalizeCategory(category);
+  return normalized.includes("complemento acai") && !isPaidComplementCategory(category);
 }
 
 // Número de exibição do pedido: 1 a 1000, volta ao 1. O id do pedido continua
@@ -1790,8 +1805,22 @@ export class OrderService {
           isPaidComplementCategory(row.category) &&
           row.sizes?.[0]?.price != null,
       );
+      const puroComplements =
+        product.id === ACAI_PURO_PRODUCT_ID
+          ? complementRows.filter((row) => isIncludedAcaiComplementCategory(row.category))
+          : [];
+      let puroComplementPrice = ACAI_PURO_COMPLEMENT_DEFAULT_PRICE;
+      if (puroComplements.length) {
+        const puroAddon = await tx.addon.findUnique({
+          where: { id: ACAI_PURO_COMPLEMENT_ADDON_ID },
+        });
+        if (puroAddon?.price != null) puroComplementPrice = Number(puroAddon.price);
+      }
 
-      if (addonRows.length + paidComplements.length !== addonIds.length) {
+      if (
+        addonRows.length + paidComplements.length + puroComplements.length !==
+        addonIds.length
+      ) {
         throw new AppError("Um ou mais adicionais são inválidos.", 422);
       }
 
@@ -1812,6 +1841,11 @@ export class OrderService {
             };
           }),
         )),
+        ...puroComplements.map((row) => ({
+          id: row.id,
+          name: row.name,
+          price: puroComplementPrice,
+        })),
       ];
 
       addonsCents = addons.reduce((sum, addon) => sum + toCents(addon.price), 0);

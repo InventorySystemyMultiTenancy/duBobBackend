@@ -42,6 +42,20 @@ async function runMigrations() {
     `INSERT INTO "Addon" ("id", "name", "price", "isActive", "createdAt", "updatedAt")
       VALUES ('db_addon_acai_extra_complementos', '4 complementos extras', 5.00, true, NOW(), NOW())
       ON CONFLICT ("id") DO NOTHING`,
+    // Açaí puro: copo sem complementos inclusos. Nasce com os mesmos tamanhos e
+    // preços do "Acai no Copo" (o dono ajusta no admin › Açaí › Copo e tamanhos).
+    `INSERT INTO "Product" ("id", "name", "description", "category", "isActive", "createdAt", "updatedAt")
+      VALUES ('db_acai_puro', 'Acai Puro', 'Acai sem sabor e sem complementos inclusos. Cada complemento e cobrado a parte.', 'Acai no Copo', true, NOW(), NOW())
+      ON CONFLICT ("id") DO NOTHING`,
+    `INSERT INTO "ProductSize" ("id", "productId", "size", "label", "price", "createdAt", "updatedAt")
+      SELECT 'size_puro_' || ps."size", 'db_acai_puro', ps."size", ps."label", ps."price", NOW(), NOW()
+      FROM "ProductSize" ps
+      WHERE ps."productId" = 'db_acai_copo'
+      ON CONFLICT ("productId", "size") DO NOTHING`,
+    // No açaí puro, cada complemento que no outro açaí é incluso custa R$ 2,50.
+    `INSERT INTO "Addon" ("id", "name", "price", "isActive", "createdAt", "updatedAt")
+      VALUES ('db_addon_acai_complemento_puro', 'Complemento (acai puro)', 2.50, true, NOW(), NOW())
+      ON CONFLICT ("id") DO NOTHING`,
     // Complementos do milk shake (R$ 3,00 cada, preço editável no admin).
     `INSERT INTO "Product" ("id", "name", "category", "isActive", "createdAt", "updatedAt")
       VALUES
@@ -219,6 +233,43 @@ async function runMigrations() {
         ) THEN
           ALTER TYPE "Role" ADD VALUE 'TV';
         END IF;
+      END $$`,
+    // Tabela de preços de dez/2026 (roda UMA vez só; depois vale o que for
+    // editado no admin): milk shake Tradicional, Especial e Premium e açaí puro.
+    `DO $$
+      BEGIN
+        CREATE TABLE IF NOT EXISTS "AppSetting" (
+          "key" TEXT PRIMARY KEY,
+          "value" TEXT,
+          "createdAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP,
+          "updatedAt" TIMESTAMP(3) NOT NULL DEFAULT CURRENT_TIMESTAMP
+        );
+        IF EXISTS (SELECT 1 FROM "AppSetting" WHERE "key" = 'tabela_precos_2026_12_v1') THEN
+          RETURN;
+        END IF;
+
+        UPDATE "ProductSize" ps SET "price" = t."price", "updatedAt" = NOW()
+          FROM (VALUES
+            ('db_milkshake_tradicional', 'PEQUENA', 11.00),
+            ('db_milkshake_tradicional', 'MEDIA', 15.00),
+            ('db_milkshake_tradicional', 'GRANDE', 18.00),
+            ('db_milkshake_tradicional', 'FAMILIA', 25.00),
+            ('db_milkshake_especial', 'PEQUENA', 15.00),
+            ('db_milkshake_especial', 'MEDIA', 20.00),
+            ('db_milkshake_especial', 'GRANDE', 25.00),
+            ('db_milkshake_especial', 'FAMILIA', 32.00),
+            ('db_milkshake_premium', 'PEQUENA', 20.00),
+            ('db_milkshake_premium', 'MEDIA', 25.00),
+            ('db_milkshake_premium', 'GRANDE', 32.00),
+            ('db_milkshake_premium', 'FAMILIA', 40.00),
+            ('db_acai_puro', 'PEQUENA', 18.00),
+            ('db_acai_puro', 'MEDIA', 24.00),
+            ('db_acai_puro', 'GRANDE', 30.00)
+          ) AS t("productId", "size", "price")
+          WHERE ps."productId" = t."productId" AND ps."size"::text = t."size";
+
+        INSERT INTO "AppSetting" ("key", "value", "updatedAt")
+          VALUES ('tabela_precos_2026_12_v1', 'feito', NOW());
       END $$`,
   ];
   for (const sql of migrations) {

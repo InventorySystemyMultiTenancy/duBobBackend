@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vitest";
 
 const tx = {
   product: { findFirst: vi.fn(), findMany: vi.fn() },
-  addon: { findMany: vi.fn() },
+  addon: { findMany: vi.fn(), findUnique: vi.fn(async () => null) },
   order: { create: vi.fn(async ({ data }) => ({ id: "order-1", ...data })) },
 };
 
@@ -61,6 +61,53 @@ describe("complementos pagos no item do pedido", () => {
         userId: "u1",
         isPickup: true,
         items: [{ productId: milkshake.id, addonIds: ["x"] }],
+      }),
+    ).rejects.toBeInstanceOf(AppError);
+  });
+});
+
+describe("açaí puro", () => {
+  const puro = { id: "db_acai_puro", sizes: [{ size: "MEDIA", price: 15 }] };
+  const granola = {
+    id: "db_comp_granola",
+    name: "Granola",
+    category: "complemento acai",
+    sizes: [],
+  };
+  const nutella = {
+    id: "db_premium_nutella",
+    name: "Nutella",
+    category: "complemento acai premium",
+    sizes: [{ size: "PEQUENA", price: 5 }],
+  };
+
+  it("cobra R$ 2,50 por complemento e mantém o preço do premium", async () => {
+    tx.product.findFirst.mockResolvedValue(puro);
+    tx.addon.findMany.mockResolvedValue([]);
+    tx.addon.findUnique.mockResolvedValue({ id: "db_addon_acai_complemento_puro", price: 2.5 });
+    tx.product.findMany.mockResolvedValue([granola, nutella]);
+    tx.order.create.mockClear();
+
+    await new OrderService({}, {}, {}).createOrder({
+      userId: "u1",
+      isPickup: true,
+      items: [{ productId: puro.id, size: "MEDIA", addonIds: [granola.id, nutella.id] }],
+    });
+
+    const data = tx.order.create.mock.calls[0][0].data;
+    expect(Number(data.total)).toBe(22.5); // 15 + 2,50 + 5
+  });
+
+  it("no açaí com 4 complementos, complemento incluso não vira adicional", async () => {
+    tx.product.findFirst.mockResolvedValue({ ...puro, id: "db_acai_copo" });
+    tx.addon.findMany.mockResolvedValue([]);
+    tx.product.findMany.mockResolvedValue([granola]);
+
+    await expect(
+      new OrderService({}, {}, {}).createOrder({
+        userId: "u1",
+        isPickup: true,
+        items: [{ productId: "db_acai_copo", size: "MEDIA", addonIds: [granola.id] }],
       }),
     ).rejects.toBeInstanceOf(AppError);
   });
