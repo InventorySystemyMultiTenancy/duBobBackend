@@ -234,6 +234,19 @@ async function runMigrations() {
           ALTER TYPE "Role" ADD VALUE 'TV';
         END IF;
       END $$`,
+    // Cards das opções do açaí (com 4 complementos, sugestão, puro): foto,
+    // título e texto editáveis no admin › Açaí › Opções do açaí. Não são vendidos.
+    `INSERT INTO "Product" ("id", "name", "description", "category", "isActive", "createdAt", "updatedAt")
+      VALUES
+        ('db_acai_opcao_completo', 'Açaí com 4 complementos', 'Escolha o tamanho, o sabor e 4 complementos inclusos.', 'adicionais opcao acai', true, NOW(), NOW()),
+        ('db_acai_opcao_sugestao', 'Açaí sugestão', 'Escolha o tamanho e uma sugestão já montada pela casa.', 'adicionais opcao acai', true, NOW(), NOW()),
+        ('db_acai_opcao_puro', 'Açaí puro', 'Escolha o tamanho e os complementos (+ R$ 2,50 cada).', 'adicionais opcao acai', true, NOW(), NOW())
+      ON CONFLICT ("id") DO NOTHING`,
+    `INSERT INTO "ProductSize" ("id", "productId", "size", "label", "price", "createdAt", "updatedAt")
+      SELECT 'size_' || p."id", p."id", 'MEDIA', 'Config', 0, NOW(), NOW()
+      FROM "Product" p
+      WHERE p."id" IN ('db_acai_opcao_completo', 'db_acai_opcao_sugestao', 'db_acai_opcao_puro')
+      ON CONFLICT ("productId", "size") DO NOTHING`,
     // Tabela de preços de dez/2026 (roda UMA vez só; depois vale o que for
     // editado no admin): milk shake Tradicional, Especial e Premium e açaí puro.
     `DO $$
@@ -270,6 +283,24 @@ async function runMigrations() {
 
         INSERT INTO "AppSetting" ("key", "value", "updatedAt")
           VALUES ('tabela_precos_2026_12_v1', 'feito', NOW());
+      END $$`,
+    // Açaí com 4 complementos inclusos, tabela de dez/2026 (roda UMA vez só)
+    `DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM "AppSetting" WHERE "key" = 'tabela_precos_acai_2026_12_v1') THEN
+          RETURN;
+        END IF;
+
+        UPDATE "ProductSize" ps SET "price" = t."price", "updatedAt" = NOW()
+          FROM (VALUES
+            ('PEQUENA', 21.00),
+            ('MEDIA', 28.00),
+            ('GRANDE', 35.00)
+          ) AS t("size", "price")
+          WHERE ps."productId" = 'db_acai_copo' AND ps."size"::text = t."size";
+
+        INSERT INTO "AppSetting" ("key", "value", "updatedAt")
+          VALUES ('tabela_precos_acai_2026_12_v1', 'feito', NOW());
       END $$`,
   ];
   for (const sql of migrations) {

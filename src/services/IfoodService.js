@@ -588,7 +588,10 @@ export class IfoodService {
   // Produto do cardápio: pelo "código PDV" do item no iFood (= id do produto
   // aqui) ou pelo nome; sem par, entra como "Item iFood" com o nome nas notas.
   async #productMatcher() {
-    const products = await prisma.product.findMany({ select: { id: true, name: true } });
+    // Cards das opções do açaí não são vendidos: ficam fora do par por nome
+    const products = (
+      await prisma.product.findMany({ select: { id: true, name: true, category: true } })
+    ).filter((p) => !normalize(p.category).includes("opcao acai"));
     const byId = new Map(products.map((p) => [p.id, p.id]));
     const byName = new Map(products.map((p) => [normalize(p.name), p.id]));
     return (item) =>
