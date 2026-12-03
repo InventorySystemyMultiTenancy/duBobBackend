@@ -86,6 +86,14 @@ const startOfDay = (date) =>
   new Date(date.getFullYear(), date.getMonth(), date.getDate());
 const startOfMonth = (date) => new Date(date.getFullYear(), date.getMonth(), 1);
 const SUMUP_CHECKOUT_PREFIX = "sumup-checkout:";
+const MP_API = "https://api.mercadopago.com";
+
+// Cobrança da maquininha Point pela API de Orders do Mercado Pago ("ORD...").
+export const isMercadoPagoOrderId = (value) => /^ORD[A-Z0-9]+$/i.test(String(value ?? ""));
+
+// Reserva do webhook: enquanto o totem espera, consulta o MP no máximo a cada 5 s.
+const MP_ORDER_SYNC_INTERVAL_MS = 5000;
+const mpOrderLastSync = new Map();
 
 // Como devolver o dinheiro se o pedido pago for cancelado. Só o pagamento
 // online (Mercado Pago PIX/cartão e checkout da SumUp) é estornado pela API;
@@ -96,6 +104,10 @@ export function getRefundInfo(order) {
   const externalId = String(payment?.externalId ?? "");
   const intent = String(order.terminalIntentId ?? "");
 
+  // Maquininha Mercado Pago Point (API de Orders): estorno total pela order.
+  if (isMercadoPagoOrderId(intent)) {
+    return { tipo: "AUTOMATICO", provedor: "MERCADO_PAGO_POINT", transacao: intent };
+  }
   if (payment?.provider === "MERCADO_PAGO" && !intent && /^\d+$/.test(externalId)) {
     return { tipo: "AUTOMATICO", provedor: "MERCADO_PAGO", transacao: externalId };
   }
@@ -113,7 +125,11 @@ export function getRefundInfo(order) {
   return { tipo: "MANUAL", provedor: payment?.provider ?? null };
 }
 
-const PROVIDER_LABELS = { MERCADO_PAGO: "Mercado Pago", SUMUP: "SumUp" };
+const PROVIDER_LABELS = {
+  MERCADO_PAGO: "Mercado Pago",
+  MERCADO_PAGO_POINT: "Mercado Pago",
+  SUMUP: "SumUp",
+};
 
 const isMercadoPagoInternalReference = (value) =>
   !!value && /^INSTORE-/i.test(String(value));
@@ -482,6 +498,33 @@ export class OrderService {
   async #refundPayment(order, refund) {
     const label = PROVIDER_LABELS[refund.provedor] ?? refund.provedor;
     try {
+      if (refund.provedor === "MERCADO_PAGO_POINT") {
+        const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
+        if (!mpToken) throw new Error("Mercado Pago não configurado");
+        // Estorno total: corpo vazio. Mesma chave em toda tentativa.
+        const response = await fetch(
+          `${MP_API}/v1/orders/${encodeURIComponent(refund.transacao)}/refund`,
+          {
+            method: "POST",
+            headers: {
+              Authorization: `Bearer ${mpToken}`,
+              "X-Idempotency-Key": `cancel-${order.id}`,
+            },
+          },
+        );
+        const body = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          const code = body?.errors?.[0]?.code ?? body?.code;
+          // Já estornado antes (ex.: pelo painel): segue o cancelamento.
+          if (code !== "order_already_refunded") {
+            throw new Error(
+              body?.errors?.[0]?.message ?? body?.message ?? `HTTP ${response.status}`,
+            );
+          }
+        }
+        const refundId = body?.transactions?.refunds?.[0]?.id ?? null;
+        return { id: refundId != null ? String(refundId) : null };
+      }
       if (refund.provedor === "MERCADO_PAGO") {
         const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
         if (!mpToken) throw new Error("Mercado Pago não configurado");
@@ -590,7 +633,11 @@ export class OrderService {
     // 3. Checkout/PIX (novo):             { type: "payment", data: { id: "<payment_id>" } }
     // 4. Formato antigo (legado):         { resource: "123456", topic: "payment" }
 
-    const isOrderWebhook = payload?.type === "order"; // nova API /v1/orders
+    const isOrderWebhook =
+      payload?.type === "order" ||
+      payload?.topic === "order" ||
+      String(payload?.action ?? "").startsWith("order.") ||
+      isMercadoPagoOrderId(payload?.data?.id ?? payload?.id); // nova API /v1/orders
     const isPointWebhook = payload?.type === "point_integration_wh";
     const isLegacyWebhook =
       !!payload?.topic && !!payload?.resource && !payload?.type;
@@ -610,7 +657,18 @@ export class OrderService {
     if (isOrderWebhook) {
       // Nova API /v1/orders — o payload já tem tudo que precisamos
       const action = payload?.action ?? "";
-      const orderData = payload?.data ?? {};
+      let orderData = { ...(payload?.data ?? {}) };
+      orderData.id = orderData.id ?? payload?.id;
+      // Status vem da API do MP (igual CompactPay): o aviso só diz qual order
+      // olhar. Se a consulta falhar, usa o que veio no aviso.
+      const fetched = await this.#fetchMercadoPagoOrder(orderData.id, mpToken);
+      if (fetched) {
+        orderData = {
+          ...orderData,
+          status: fetched.status ?? orderData.status,
+          external_reference: fetched.external_reference ?? orderData.external_reference,
+        };
+      }
       externalId = String(orderData.id ?? "");
       orderId = orderId || orderData.external_reference;
 
@@ -624,18 +682,21 @@ export class OrderService {
       );
 
       // Mapeia status da order para providerStatus
-      if (action === "order.processed" || orderData.status === "processed") {
+      if (
+        orderData.status === "processed" ||
+        (!fetched && action === "order.processed")
+      ) {
         providerStatus = "approved";
       } else if (
-        action === "order.canceled" ||
+        (!fetched && action === "order.canceled") ||
         orderData.status === "canceled" ||
         orderData.status === "expired"
       ) {
         providerStatus = "cancelled";
-      } else if (action === "order.failed" || orderData.status === "failed") {
+      } else if ((!fetched && action === "order.failed") || orderData.status === "failed") {
         providerStatus = "rejected";
       } else if (
-        action === "order.refunded" ||
+        (!fetched && action === "order.refunded") ||
         orderData.status === "refunded"
       ) {
         providerStatus = "refunded";
@@ -1574,7 +1635,69 @@ export class OrderService {
       throw new AppError("Pedido não encontrado.", 404);
     }
 
+    if (await this.#syncMercadoPagoTerminalOrder(order)) {
+      return (await this.orderRepository.findById(orderId)) ?? order;
+    }
     return order;
+  }
+
+  async #fetchMercadoPagoOrder(mpOrderId, mpToken) {
+    if (!isMercadoPagoOrderId(mpOrderId) || !mpToken) return null;
+    try {
+      const response = await fetch(
+        `${MP_API}/v1/orders/${encodeURIComponent(mpOrderId)}`,
+        { headers: { Authorization: `Bearer ${mpToken}` } },
+      );
+      if (!response.ok) {
+        console.warn(`[mp-order] GET ${mpOrderId}: HTTP ${response.status}`);
+        return null;
+      }
+      return await response.json();
+    } catch (error) {
+      console.warn(`[mp-order] GET ${mpOrderId}:`, error.message);
+      return null;
+    }
+  }
+
+  // Reserva para quando o webhook do MP não chega: o totem consulta o pedido a
+  // cada poucos segundos, e aqui perguntamos ao MP se a maquininha já aprovou.
+  async #syncMercadoPagoTerminalOrder(order) {
+    const intentId = order?.terminalIntentId;
+    if (
+      order?.paymentStatus !== "PENDENTE" ||
+      order.status === "CANCELADO" ||
+      !isMercadoPagoOrderId(intentId)
+    ) {
+      return false;
+    }
+    const now = Date.now();
+    if (now - (mpOrderLastSync.get(order.id) ?? 0) < MP_ORDER_SYNC_INTERVAL_MS) {
+      return false;
+    }
+    if (mpOrderLastSync.size > 500) mpOrderLastSync.clear();
+    mpOrderLastSync.set(order.id, now);
+
+    try {
+      const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
+      const mpOrder = await this.#fetchMercadoPagoOrder(intentId, mpToken);
+      // Só aprovação ou recusa: cancelamento segue o fluxo do totem.
+      if (!["processed", "failed"].includes(mpOrder?.status)) return false;
+      if (mpOrder.external_reference && mpOrder.external_reference !== order.id) {
+        return false;
+      }
+      console.log(
+        `[mp-order] Pedido ${order.id}: maquininha ${mpOrder.status} sem webhook, atualizando.`,
+      );
+      await this.handlePaymentWebhook({
+        type: "order",
+        action: `order.${mpOrder.status}`,
+        data: { id: mpOrder.id, external_reference: order.id, status: mpOrder.status },
+      });
+      return true;
+    } catch (error) {
+      console.warn(`[mp-order] Falha ao conferir pedido ${order.id}:`, error.message);
+      return false;
+    }
   }
 
   async assignMotoboy(orderId, motoboyId) {

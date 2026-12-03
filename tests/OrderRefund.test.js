@@ -154,10 +154,14 @@ describe("cancelar pedido com estorno", () => {
 });
 
 describe("getRefundInfo", () => {
-  it("maquininha do Mercado Pago é estorno manual", () => {
+  it("maquininha do Mercado Pago (API de Orders) é estorno automático pela order", () => {
     expect(
       getRefundInfo(pedidoPago({ terminalIntentId: "ORD01KPXW3PVAVJTCF7H2JEB4GZSK" })),
-    ).toEqual({ tipo: "MANUAL", provedor: "MERCADO_PAGO" });
+    ).toEqual({
+      tipo: "AUTOMATICO",
+      provedor: "MERCADO_PAGO_POINT",
+      transacao: "ORD01KPXW3PVAVJTCF7H2JEB4GZSK",
+    });
   });
 
   it("maquininha da SumUp é estorno manual", () => {

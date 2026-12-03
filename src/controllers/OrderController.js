@@ -335,19 +335,21 @@ export class OrderController {
       } else {
         const timestamp = tsPart.slice(3);
         const receivedHmac = v1Part.slice(3);
-        const template = `id:${dataId};request-id:${xRequestId};ts:${timestamp}`;
-        const expectedHmac = crypto
-          .createHmac("sha256", webhookSecret)
-          .update(template)
-          .digest("hex");
-
-        if (
-          receivedHmac.length !== expectedHmac.length ||
-          !crypto.timingSafeEqual(
-            Buffer.from(receivedHmac),
-            Buffer.from(expectedHmac),
+        // O MP assina id alfanumérico (ex.: order "ORD...") em minúsculas.
+        const signatureMatches = [...new Set([String(dataId), String(dataId).toLowerCase()])]
+          .map((id) =>
+            crypto
+              .createHmac("sha256", webhookSecret)
+              .update(`id:${id};request-id:${xRequestId};ts:${timestamp}`)
+              .digest("hex"),
           )
-        ) {
+          .some(
+            (expectedHmac) =>
+              receivedHmac.length === expectedHmac.length &&
+              crypto.timingSafeEqual(Buffer.from(receivedHmac), Buffer.from(expectedHmac)),
+          );
+
+        if (!signatureMatches) {
           console.error(
             "[webhook] HMAC inválido! Possível webhook falso bloqueado.",
           );
