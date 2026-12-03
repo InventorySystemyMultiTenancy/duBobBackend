@@ -284,6 +284,54 @@ async function runMigrations() {
         INSERT INTO "AppSetting" ("key", "value", "updatedAt")
           VALUES ('tabela_precos_2026_12_v1', 'feito', NOW());
       END $$`,
+    // Copos prontos (Açaí sugestão) de partida: preço = açaí com 4 complementos
+    // + os premium que levam. Foto emprestada do complemento principal.
+    // Roda UMA vez só: depois o dono edita, desliga ou apaga no admin.
+    `DO $$
+      BEGIN
+        IF EXISTS (SELECT 1 FROM "AppSetting" WHERE "key" = 'copos_prontos_iniciais_v1') THEN
+          RETURN;
+        END IF;
+
+        INSERT INTO "Product" ("id", "name", "description", "imageUrl", "category", "isActive", "createdAt", "updatedAt")
+          SELECT t."id", t."name", t."description",
+            (SELECT p."imageUrl" FROM "Product" p
+              WHERE lower(p."category") = 'complemento acai premium' AND p."name" = t."foto" AND p."imageUrl" IS NOT NULL
+              LIMIT 1),
+            'acai pronto', true, NOW(), NOW()
+          FROM (VALUES
+        ('db_pronto_ninho_morango', 'Ninho com Morango', 'Açaí tradicional, creme de leite Ninho, morango, leite em pó e leite condensado', 'Creme de Leite Ninho'),
+        ('db_pronto_ovomaltine', 'Ovomaltine', 'Açaí tradicional, Ovomaltine, banana, granulado e leite condensado', 'Ovomaltine'),
+        ('db_pronto_avela_crocante', 'Avelã Crocante', 'Açaí de chocolate, chocolate com avelã, choco wafer, granola e cobertura de chocolate', 'Chocolate com Avela'),
+        ('db_pronto_frutas', 'Frutas', 'Açaí tradicional, morango, kiwi, banana, granola e leite condensado', 'Kiwi'),
+        ('db_pronto_cookies', 'Cookies', 'Açaí trufa branca, cookies cream, ganache preto, granulado e leite condensado', 'Cookies Cream')
+          ) AS t("id", "name", "description", "foto")
+          ON CONFLICT ("id") DO NOTHING;
+
+        INSERT INTO "ProductSize" ("id", "productId", "size", "label", "price", "createdAt", "updatedAt")
+          SELECT 'size_' || t."id" || '_' || t."size", t."id", t."size"::"ProductSizeEnum", t."label", t."price", NOW(), NOW()
+          FROM (VALUES
+        ('db_pronto_ninho_morango', 'PEQUENA', 'P - 300 ml', 30.00),
+        ('db_pronto_ninho_morango', 'MEDIA', 'M - 400 ml', 37.00),
+        ('db_pronto_ninho_morango', 'GRANDE', 'G - 500 ml', 44.00),
+        ('db_pronto_ovomaltine', 'PEQUENA', 'P - 300 ml', 26.00),
+        ('db_pronto_ovomaltine', 'MEDIA', 'M - 400 ml', 33.00),
+        ('db_pronto_ovomaltine', 'GRANDE', 'G - 500 ml', 40.00),
+        ('db_pronto_avela_crocante', 'PEQUENA', 'P - 300 ml', 31.00),
+        ('db_pronto_avela_crocante', 'MEDIA', 'M - 400 ml', 38.00),
+        ('db_pronto_avela_crocante', 'GRANDE', 'G - 500 ml', 45.00),
+        ('db_pronto_frutas', 'PEQUENA', 'P - 300 ml', 29.00),
+        ('db_pronto_frutas', 'MEDIA', 'M - 400 ml', 36.00),
+        ('db_pronto_frutas', 'GRANDE', 'G - 500 ml', 43.00),
+        ('db_pronto_cookies', 'PEQUENA', 'P - 300 ml', 31.00),
+        ('db_pronto_cookies', 'MEDIA', 'M - 400 ml', 38.00),
+        ('db_pronto_cookies', 'GRANDE', 'G - 500 ml', 45.00)
+          ) AS t("id", "size", "label", "price")
+          ON CONFLICT ("productId", "size") DO NOTHING;
+
+        INSERT INTO "AppSetting" ("key", "value", "updatedAt")
+          VALUES ('copos_prontos_iniciais_v1', 'feito', NOW());
+      END $$`,
     // Açaí com 4 complementos inclusos, tabela de dez/2026 (roda UMA vez só)
     `DO $$
       BEGIN
