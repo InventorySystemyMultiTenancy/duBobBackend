@@ -67,7 +67,9 @@ function emitToUserAndStaff(eventName, payload) {
     return;
   }
 
-  ioInstance.to("staff").emit(eventName, payload);
+  // A TV do salão também acompanha os pedidos (não entra em "staff" para não
+  // receber chamados de garçom nem localização de motoboy).
+  ioInstance.to("staff").to("role:TV").emit(eventName, payload);
 
   if (payload.userId) {
     ioInstance.to(`user:${payload.userId}`).emit(eventName, payload);
