@@ -122,7 +122,7 @@ export function montarMensagem(etapa, pedido, textos = TEXTOS_PADRAO) {
   const texto = preencherTexto(modelo, {
     motivo,
     nome: primeiroNome(pedido.userName),
-    // Número de 1 a 1000; pedido antigo (sem número) usa o fim do id
+    // Número curto do pedido; pedido antigo (sem número) usa o fim do id
     pedido: pedido.number
       ? `#${pedido.number}`
       : `#${String(pedido.id).slice(-6).toUpperCase()}`,
@@ -490,6 +490,7 @@ export class WhatsappService {
 
       const pedido = await this.repo.findOrderForNotice(payload.orderId);
       if (!isDeliveryOrder(pedido)) return null;
+      if (etapa === ETAPAS.ENTREGUE && isExternalMotoboy(pedido.assignedMotoboyId)) return null;
       const telefone = normalizarTelefone(pedido.contactPhone || pedido.userPhone);
       if (!telefone) return null;
       if (await this.repo.isOptedOut(telefone)) return null;

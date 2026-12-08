@@ -10,6 +10,7 @@ import {
   emitOrderUpdated,
 } from "../realtime/socketServer.js";
 import { IfoodClient } from "./IfoodClient.js";
+import { ensureOrderNumberReady, nextOrderNumber } from "../lib/orderNumber.js";
 
 // Pedidos do iFood entram no duBob como pedidos normais (cozinha, caixa,
 // histórico). A cada 30s consultamos os eventos do iFood — o polling também é
@@ -643,9 +644,14 @@ export class IfoodService {
       agendadoPara: getScheduledStart(ifoodOrder),
     };
 
+    // Número curto da faixa do delivery (200 a 299), igual aos pedidos do site
+    const numberReady = await ensureOrderNumberReady();
+
     const order = await prisma.$transaction(async (tx) => {
+      const number = numberReady ? await nextOrderNumber(tx, "DELIVERY") : null;
       const created = await tx.order.create({
         data: {
+          ...(number != null ? { number } : {}),
           userId: IFOOD_USER_ID,
           status: "RECEBIDO",
           total: new Prisma.Decimal(money(total)),
@@ -692,8 +698,10 @@ export class IfoodService {
       mesaId: null,
       comandaId: null,
       status: "RECEBIDO",
+      number: order.number ?? null,
       total: Number(order.total ?? 0),
       source: IFOOD_SOURCE,
+      kind: "DELIVERY",
     });
     return order;
   }
@@ -718,6 +726,14 @@ export class IfoodService {
         if (!meta.confirmado) await this.#confirmar(client, id).catch(() => {});
         await client.startPreparation(id);
       } else if (payload.status === "PRONTO") {
+        await client.readyToPickup(id);
+      } else if (
+        payload.status === "SAIU_PARA_ENTREGA" &&
+        !merchantDelivery &&
+        payload.previousStatus !== "PRONTO"
+      ) {
+        // Retirada / entregador do iFood: a cozinha pula o "Pronto" (botão
+        // "Pronto p/ Retirada"), então o pronto vai agora
         await client.readyToPickup(id);
       } else if (payload.status === "SAIU_PARA_ENTREGA" && merchantDelivery) {
         // O iFood exige readyToPickup antes do dispatch; se pulou o "Pronto", manda agora

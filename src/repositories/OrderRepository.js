@@ -669,7 +669,8 @@ export class OrderRepository {
 
   async findOwnerAndStatus(orderId) {
     const rows = await prisma.$queryRaw`
-      SELECT "userId", status::text AS status FROM "Order" WHERE id = ${orderId}
+      SELECT "userId", status::text AS status, "paymentStatus"::text AS "paymentStatus"
+      FROM "Order" WHERE id = ${orderId}
     `;
     return rows[0] ?? null;
   }
@@ -873,9 +874,22 @@ export class OrderRepository {
     } catch (e) {
       comandas = [];
     }
+    // Pagamento de cada pedido: a tela de cancelar precisa saber se o
+    // estorno é automático (online) ou manual
+    let payments = [];
+    try {
+      payments = await prisma.$queryRawUnsafe(
+        `SELECT "orderId", provider::text AS provider, "externalId" FROM "Payment"
+         WHERE "orderId" IN (${orderIds.map((_, i) => `$${i + 1}`).join(", ")})`,
+        ...orderIds,
+      );
+    } catch (e) {
+      payments = [];
+    }
 
     return orders.map((o) => ({
       ...o,
+      payment: payments.find((p) => p.orderId === o.id) ?? null,
       items: items.filter((i) => i.orderId === o.id),
       user: users.find((u) => u.id === o.userId) ?? null,
       mesa: mesas.find((m) => m.id === o.mesaId) ?? null,

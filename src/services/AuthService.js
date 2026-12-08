@@ -21,12 +21,25 @@ export class AuthService {
     this.userRepository = userRepository;
   }
 
-  #buildClientSession(user) {
+  #buildClientSession(user, { totem = false } = {}) {
     // Só o cliente tem sessão com prazo (7 dias). A equipe (admin, cozinha,
     // TV, motoboy...) fica logada até clicar em "Sair".
     const options = { subject: user.id };
     if (user.role === "CLIENTE") {
       options.expiresIn = process.env.CLIENT_JWT_EXPIRES_IN || "7d";
+    }
+    // Entrada no totem só pelo CPF: sessão curta, só para fazer o pedido. Não
+    // devolve os dados pessoais nem abre o histórico (o CPF não é senha).
+    if (totem) {
+      const token = jwt.sign(
+        { role: user.role, email: null, canal: "totem" },
+        process.env.JWT_SECRET,
+        { subject: user.id, expiresIn: "1h" },
+      );
+      return {
+        accessToken: token,
+        user: { id: user.id, name: user.name, role: user.role, canal: "totem" },
+      };
     }
     const token = jwt.sign(
       { role: user.role, email: user.email || null },
@@ -127,7 +140,7 @@ export class AuthService {
       throw new AppError("Este CPF não pertence a um cliente.", 403);
     }
 
-    return this.#buildClientSession(user);
+    return this.#buildClientSession(user, { totem: true });
   }
 
   async createTotemGuest({ name } = {}) {

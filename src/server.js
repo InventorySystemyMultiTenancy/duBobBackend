@@ -33,7 +33,7 @@ async function runMigrations() {
     `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "deliveryCode" TEXT`,
     // Celular do pedido de entrega, para os avisos de WhatsApp
     `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "contactPhone" TEXT`,
-    // Número de exibição do pedido: 1 a 1000 e volta ao 1 (o id continua único)
+    // Número de exibição do pedido: loja 1 a 99, delivery 200 a 299 (o id continua único)
     `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "number" INTEGER`,
     `CREATE SEQUENCE IF NOT EXISTS "OrderNumber_seq" MINVALUE 1 MAXVALUE 1000 CYCLE`,
     `ALTER TABLE "OrderItem" ADD COLUMN IF NOT EXISTS "notes" TEXT`,

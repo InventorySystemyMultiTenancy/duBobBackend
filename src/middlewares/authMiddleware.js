@@ -1,10 +1,44 @@
 import jwt from "jsonwebtoken";
 import { AppError } from "../errors/AppError.js";
 import { OrderRepository } from "../repositories/OrderRepository.js";
+import { prisma } from "../lib/prisma.js";
 
 const orderRepository = new OrderRepository();
 
-export const authenticateToken = (req, _res, next) => {
+// O login da equipe não expira (tablet da cozinha, TV...). Por isso, a cada
+// pedido conferimos se o usuário ainda existe com o mesmo perfil: apagar o
+// usuário ou trocar o perfil dele no admin corta o acesso em até 1 minuto.
+const STAFF_ROLES = new Set([
+  "ADMIN",
+  "FUNCIONARIO",
+  "ATENDENTE",
+  "COZINHA",
+  "COZINHA_DELIVERY",
+  "PAINEL_DELIVERY",
+  "MOTOBOY",
+  "TV",
+]);
+const STAFF_CHECK_MS = 60 * 1000;
+const staffChecks = new Map(); // id -> { role, em }
+
+async function staffStillValid(id, role) {
+  const cached = staffChecks.get(id);
+  if (cached && Date.now() - cached.em < STAFF_CHECK_MS) return cached.role === role;
+  try {
+    const rows = await prisma.$queryRaw`
+      SELECT role::text AS role FROM "User" WHERE id = ${id} LIMIT 1
+    `;
+    const current = rows[0]?.role ?? null;
+    staffChecks.set(id, { role: current, em: Date.now() });
+    return current === role;
+  } catch (error) {
+    // Banco fora: não derruba a equipe por isso (o resto também vai falhar)
+    console.error("[auth] conferência do usuário:", error.message);
+    return true;
+  }
+}
+
+export const authenticateToken = async (req, _res, next) => {
   try {
     const authHeader = req.headers.authorization;
 
@@ -15,10 +49,15 @@ export const authenticateToken = (req, _res, next) => {
     const token = authHeader.split(" ")[1];
     const payload = jwt.verify(token, process.env.JWT_SECRET);
 
+    if (STAFF_ROLES.has(payload.role) && !(await staffStillValid(payload.sub, payload.role))) {
+      throw new AppError("Acesso encerrado. Entre de novo.", 401);
+    }
+
     req.user = {
       id: payload.sub,
       role: payload.role,
       email: payload.email,
+      canal: payload.canal ?? null,
     };
 
     return next();
@@ -30,6 +69,13 @@ export const authenticateToken = (req, _res, next) => {
     return next(new AppError("Token inválido ou expirado.", 401));
   }
 };
+
+// Sessão aberta no totem só com o CPF: pode pedir, mas não vê nem muda os
+// dados do cliente (histórico, preferências).
+export const denyTotemSession = (req, _res, next) =>
+  req.user?.canal === "totem"
+    ? next(new AppError("No totem não dá para ver os seus pedidos. Entre pelo site.", 403))
+    : next();
 
 export const authorizeRoles =
   (...allowedRoles) =>

@@ -35,6 +35,13 @@ import {
 } from "../lib/externalMotoboy.js";
 import { ifoodService } from "./IfoodService.js";
 import {
+  ensureOrderNumberReady,
+  nextOrderNumber,
+  orderNumberKind,
+} from "../lib/orderNumber.js";
+
+export { nextOrderNumber };
+import {
   emitOrderAccepted,
   emitOrderCreated,
   emitMotoboyLocation,
@@ -53,8 +60,50 @@ const ORDER_TRANSITIONS = {
 
 const PHONE_ROLES = new Set(["ADMIN", "FUNCIONARIO", "ATENDENTE", "PAINEL_DELIVERY"]);
 
+// Tira o "CPF na nota" (pedidos do iFood) das notas
+const withoutCpf = (notes) =>
+  notes == null
+    ? notes
+    : String(notes)
+        .split("|")
+        .filter((part) => !/^\s*CPF na nota:/i.test(part))
+        .join("|");
+
+// O que a TV do salão precisa: número, nome do cliente e status
+const TV_NOTE_PARTS = /^\s*(Cliente:|Pedido no Caixa|Pedido feito no Totem|Pedido iFood #)/i;
+function tvView(o) {
+  return {
+    id: o.id,
+    number: o.number,
+    status: o.status,
+    mesaId: o.mesaId,
+    comandaId: o.comandaId,
+    mesa: o.mesa,
+    comanda: o.comanda,
+    isPickup: o.isPickup,
+    paymentMethod: o.paymentMethod,
+    paymentStatus: o.paymentStatus,
+    externalSource: o.externalSource,
+    externalPayload: o.externalPayload?.aceite ? { aceite: true } : null,
+    createdAt: o.createdAt,
+    updatedAt: o.updatedAt,
+    user: o.user && { id: o.user.id, name: o.user.name },
+    notes: String(o.notes ?? "")
+      .split("|")
+      .filter((part) => TV_NOTE_PARTS.test(part))
+      .join("|"),
+    items: [],
+  };
+}
+
+// Perfis que só cuidam do delivery (site e iFood)
+const DELIVERY_ONLY_ROLES = new Set(["PAINEL_DELIVERY", "COZINHA_DELIVERY"]);
+const isDeliveryOrder = (order) => orderNumberKind(order) === "DELIVERY";
+
 // Formas que a equipe marca à mão (caixa, painel delivery, motoboy)
 const MANUAL_PAYMENT_METHODS = ["DINHEIRO", "PIX", "CREDITO", "DEBITO"];
+// Formas que já são cobradas na entrega (dinheiro, cartão na maquininha)
+const PAY_ON_DELIVERY_METHODS = ["DINHEIRO", "PRESENCIAL", "PAGAR_DEPOIS"];
 
 const PAYMENT_STATUS_MAP = {
   approved: "APROVADO",
@@ -171,47 +220,6 @@ function isIncludedAcaiComplementCategory(category) {
   return normalized.includes("complemento acai") && !isPaidComplementCategory(category);
 }
 
-// Número de exibição do pedido: 1 a 1000, volta ao 1. O id do pedido continua
-// único; o número é só para cozinha, cliente, TV e WhatsApp.
-const ORDER_NUMBER_MAX = 1000;
-let orderNumberReady = null;
-
-function ensureOrderNumberReady() {
-  orderNumberReady ??= (async () => {
-    await prisma.$executeRawUnsafe(
-      `ALTER TABLE "Order" ADD COLUMN IF NOT EXISTS "number" INTEGER`,
-    );
-    await prisma.$executeRawUnsafe(
-      `CREATE SEQUENCE IF NOT EXISTS "OrderNumber_seq" MINVALUE 1 MAXVALUE ${ORDER_NUMBER_MAX} CYCLE`,
-    );
-    return true;
-  })().catch((error) => {
-    orderNumberReady = null;
-    console.warn("[createOrder] número do pedido indisponível:", error.message);
-    return false;
-  });
-  return orderNumberReady;
-}
-
-// Próximo número da sequência (atômica: dois pedidos ao mesmo tempo nunca
-// pegam o mesmo). Pula número que ainda está num pedido em aberto.
-export async function nextOrderNumber(client) {
-  if (typeof client?.$queryRaw !== "function") return null;
-  let numero = null;
-  for (let tentativa = 0; tentativa < ORDER_NUMBER_MAX; tentativa += 1) {
-    const [row] = await client.$queryRaw`SELECT nextval('"OrderNumber_seq"')::int AS n`;
-    numero = row?.n ?? null;
-    if (numero == null) return null;
-    const emUso = await client.$queryRaw`
-      SELECT 1 FROM "Order"
-      WHERE "number" = ${numero}
-        AND status::text NOT IN ('ENTREGUE', 'CANCELADO')
-      LIMIT 1
-    `;
-    if (!emUso.length) return numero;
-  }
-  return numero;
-}
 
 export class OrderService {
   constructor(
@@ -264,6 +272,10 @@ export class OrderService {
 
     // Entrega: o frete é sempre recalculado aqui (o valor do site é ignorado)
     // e endereço fora do raio é recusado. Retirada, mesa e comanda não pagam frete.
+    if (paymentMethod === "PAGAR_DEPOIS" && !mesaId && !comandaId) {
+      throw new AppError("Forma de pagamento inválida.", 422);
+    }
+
     const isDelivery = Boolean(userId) && !mesaId && !comandaId && !isPickup;
     if (isDelivery) {
       ({ valorFreteNumerico: deliveryFee } = await deliveryService.quoteDelivery(
@@ -297,7 +309,13 @@ export class OrderService {
           },
         };
 
-        const number = numberReady ? await nextOrderNumber(tx) : null;
+        // Loja (mesa, comanda, totem, balcão) 1 a 99; delivery 200 a 299
+        const number = numberReady
+          ? await nextOrderNumber(
+              tx,
+              orderNumberKind({ mesaId, comandaId, notes, paymentMethod }),
+            )
+          : null;
 
         const orderCreateData = {
           ...(number != null ? { number } : {}),
@@ -429,6 +447,7 @@ export class OrderService {
       comandaId: order.comandaId,
       status: order.status ?? "RECEBIDO",
       total: Number(order.total ?? 0),
+      kind: orderNumberKind({ mesaId, comandaId, notes, paymentMethod }),
     });
 
     return order;
@@ -441,6 +460,18 @@ export class OrderService {
 
     if (!order) {
       throw new AppError("Pedido não encontrado.", 404);
+    }
+
+    // Pedido do iFood só cancela pelo iFood (com o motivo de lá): cancelado só
+    // aqui, ficaria ativo no iFood com o cliente esperando.
+    if (order.externalSource === "IFOOD" && user) {
+      throw new AppError(
+        "Pedido do iFood: use “Cancelar pedido” no card do iFood (o motivo vai para o iFood).",
+        409,
+      );
+    }
+    if (DELIVERY_ONLY_ROLES.has(user?.role) && !isDeliveryOrder(order)) {
+      throw new AppError("Esse pedido é da loja: quem cancela é o caixa.", 403);
     }
 
     if (order.status === "ENTREGUE") {
@@ -522,6 +553,13 @@ export class OrderService {
         throw new AppError("Escolha como o cliente pagou.", 422);
       }
       await this.adminSetPaymentStatus(orderId, "APROVADO", formaPagamento);
+    } else if (
+      pagamento === "NA_ENTREGA" &&
+      order.paymentStatus !== "APROVADO" &&
+      !PAY_ON_DELIVERY_METHODS.includes(order.paymentMethod)
+    ) {
+      // Era online (Pix/cartão) e não pagou: o motoboy cobra na entrega
+      await this.adminSetPaymentStatus(orderId, "PENDENTE", "PAGAR_DEPOIS");
     }
 
     const aceite = {
@@ -592,7 +630,7 @@ export class OrderService {
     }
   }
 
-  async updateOrderStatus(orderId, nextStatus) {
+  async updateOrderStatus(orderId, nextStatus, user = null) {
     const order = await this.orderRepository.findById(orderId);
 
     if (!order) {
@@ -601,6 +639,29 @@ export class OrderService {
 
     if (order.status === nextStatus) {
       return order;
+    }
+
+    const delivery = isDeliveryOrder(order);
+    if (user?.role === "COZINHA" && delivery) {
+      throw new AppError("Pedido de delivery é da cozinha delivery.", 403);
+    }
+    if (user?.role === "COZINHA_DELIVERY" && !delivery) {
+      throw new AppError("Pedido da loja é da cozinha do salão.", 403);
+    }
+    // Site e iFood só andam depois de aceitos no Painel Delivery
+    if (delivery && order.status === "RECEBIDO" && !order.externalPayload?.aceite) {
+      throw new AppError("Aceite o pedido no Painel Delivery primeiro.", 409);
+    }
+    // Entrega do nosso motoboy termina com o código do cliente
+    if (
+      nextStatus === "ENTREGUE" &&
+      delivery &&
+      !order.isPickup &&
+      order.externalSource !== "IFOOD" &&
+      order.assignedMotoboyId &&
+      !isExternalMotoboy(order.assignedMotoboyId)
+    ) {
+      throw new AppError("Confirme a entrega com o código do cliente.", 409);
     }
 
     const allowedTransitions = [...(ORDER_TRANSITIONS[order.status] ?? [])];
@@ -681,12 +742,16 @@ export class OrderService {
       !!payload?.topic && !!payload?.resource && !payload?.type;
 
     let providerStatus = "pending";
-    let orderId =
-      payload?.data?.external_reference ?? // nova API /v1/orders
+    // O pedido e o status valem só se vierem da API do Mercado Pago: o aviso
+    // pode ser forjado (o número do pedido no corpo é apenas registrado).
+    const payloadOrderId =
+      payload?.data?.external_reference ??
       payload?.external_reference ??
       payload?.additional_info?.external_reference ??
       payload?.data?.metadata?.order_id ??
       payload?.metadata?.order_id;
+    let orderId = null;
+    let statusFromPayload = false;
     let externalId = "";
     let deliveryMatch = null;
 
@@ -706,6 +771,8 @@ export class OrderService {
           status: fetched.status ?? orderData.status,
           external_reference: fetched.external_reference ?? orderData.external_reference,
         };
+      } else {
+        statusFromPayload = true;
       }
       externalId = String(orderData.id ?? "");
       orderId = orderId || orderData.external_reference;
@@ -1021,10 +1088,24 @@ export class OrderService {
         providerStatus = String(
           payload?.data?.status ?? payload?.status ?? "pending",
         ).toLowerCase();
+        statusFromPayload = true;
       }
     }
 
     const paymentStatus = PAYMENT_STATUS_MAP[providerStatus] ?? "PENDENTE";
+
+    if (statusFromPayload && paymentStatus !== "PENDENTE") {
+      console.warn(
+        "[webhook] Status não confirmado na API do Mercado Pago: aviso ignorado.",
+        JSON.stringify(payload),
+      );
+      return { orderId: null, paymentStatus: null, ignored: true };
+    }
+    if (payloadOrderId && orderId && String(payloadOrderId) !== String(orderId)) {
+      console.warn(
+        `[webhook] Pedido do aviso (${payloadOrderId}) difere do Mercado Pago (${orderId}): vale o do Mercado Pago.`,
+      );
+    }
 
     if (!orderId) {
       // Pode ser um pagamento externo ao sistema (ex: INSTORE do MP) — ignora silenciosamente
@@ -1039,6 +1120,16 @@ export class OrderService {
 
     if (!order) {
       throw new AppError("Pedido não encontrado para o webhook recebido.", 404);
+    }
+
+    // Pedido já pago (online, no caixa ou com o motoboy) não volta para
+    // pendente/recusado por um aviso atrasado (Pix que expirou, cartão
+    // recusado antes). Só estorno muda um pedido pago.
+    if (order.paymentStatus === "APROVADO" && !["APROVADO", "ESTORNADO"].includes(paymentStatus)) {
+      console.warn(
+        `[webhook] Pedido ${orderId} já está pago: aviso ${providerStatus} ignorado.`,
+      );
+      return { orderId, paymentStatus: order.paymentStatus, ignored: true };
     }
 
     // Pedido do totem: só aprova se o pagamento veio da maquininha e do caixa
@@ -1123,9 +1214,20 @@ export class OrderService {
     }
   }
 
-  async adminSetPaymentStatus(orderId, paymentStatus, paymentMethod) {
+  async adminSetPaymentStatus(orderId, paymentStatus, paymentMethod, user = null) {
     const order = await this.orderRepository.findById(orderId);
     if (!order) throw new AppError("Pedido não encontrado.", 404);
+    if (order.status === "CANCELADO" && paymentStatus === "APROVADO") {
+      throw new AppError("Pedido cancelado não pode ser marcado como pago.", 409);
+    }
+    if (user?.role === "PAINEL_DELIVERY") {
+      if (!isDeliveryOrder(order)) {
+        throw new AppError("Esse pedido é da loja: o pagamento é com o caixa.", 403);
+      }
+      if (!["APROVADO", "PENDENTE"].includes(paymentStatus)) {
+        throw new AppError("No painel dá só para marcar como pago ou não pago.", 403);
+      }
+    }
     const updated = await this.orderRepository.updatePaymentStatus(
       orderId,
       paymentStatus,
@@ -1243,8 +1345,9 @@ export class OrderService {
     );
 
     return Promise.all(
-      orders.map(async (order) => ({
+      orders.map(async ({ deliveryCode, ...order }) => ({
         ...order,
+        notes: withoutCpf(order.notes),
         travel: await deliveryService.estimateTravel(
           order.deliveryLat,
           order.deliveryLon,
@@ -1356,14 +1459,18 @@ export class OrderService {
         });
       }
 
-      // Telefone do cliente só para quem atende o pedido (não para a TV)
+      // A TV só mostra número, nome e status
+      if (user?.role === "TV") return filtered.map(tvView);
+      // Telefone e CPF só para quem atende o cliente. O código de entrega é
+      // do cliente: nenhuma tela da equipe recebe.
       const showPhone = PHONE_ROLES.has(user?.role);
       // A tela de cancelar avisa se o estorno é automático ou manual
       return filtered.map((o) => {
         const refund = getRefundInfo(o);
-        const { contactPhone, ...rest } = o;
+        const { contactPhone, deliveryCode, payment, ...rest } = o;
         return {
           ...rest,
+          notes: showPhone ? o.notes : withoutCpf(o.notes),
           ...(showPhone ? { contactPhone: contactPhone ?? o.user?.phone ?? null } : {}),
           user: o.user && { id: o.user.id, name: o.user.name },
           estorno: refund && { tipo: refund.tipo, provedor: refund.provedor },
@@ -1436,7 +1543,9 @@ export class OrderService {
 
     const refundPendingOrders = filteredOrders.filter(
       (order) =>
-        order.status === "CANCELADO" && order.paymentStatus === "APROVADO",
+        order.status === "CANCELADO" &&
+        order.paymentStatus === "APROVADO" &&
+        !order.externalSource,
     );
 
     const paidToday = allPaidOrders.filter(
@@ -1818,6 +1927,17 @@ export class OrderService {
   }
 
   async assignMotoboy(orderId, motoboyId) {
+    const order = await this.orderRepository.findById(orderId);
+    if (!order) throw new AppError("Pedido não encontrado.", 404);
+    if (order.isPickup || order.mesaId || order.comandaId) {
+      throw new AppError("Só pedido de entrega tem motoboy.", 409);
+    }
+    if (!isExternalMotoboy(motoboyId)) {
+      const [motoboy] = await prisma.$queryRaw`
+        SELECT id FROM "User" WHERE id = ${motoboyId} AND role::text = 'MOTOBOY'
+      `;
+      if (!motoboy) throw new AppError("Motoboy não encontrado.", 422);
+    }
     await this.orderRepository.assignMotoboy(orderId, motoboyId);
   }
 
@@ -1937,6 +2057,10 @@ export class OrderService {
         "Somente pedidos cancelados podem ser excluidos.",
         422,
       );
+    }
+    // Pago ou estornado fica guardado: é o registro do dinheiro
+    if (["APROVADO", "ESTORNADO"].includes(row.paymentStatus)) {
+      throw new AppError("Pedido com pagamento não pode ser excluído.", 422);
     }
     await this.orderRepository.deleteById(orderId, userId);
   }

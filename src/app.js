@@ -15,6 +15,7 @@ import { ExpenseController } from "./controllers/ExpenseController.js";
 import {
   authenticateToken,
   authorizeRoles,
+  denyTotemSession,
   enforceOrderOwnership,
 } from "./middlewares/authMiddleware.js";
 import { errorMiddleware } from "./middlewares/errorMiddleware.js";
@@ -446,6 +447,7 @@ app.get(
   "/api/orders/me",
   authenticateToken,
   authorizeRoles("CLIENTE"),
+  denyTotemSession,
   (req, res, next) => orderController.getMyOrders(req, res, next),
 );
 
@@ -460,7 +462,6 @@ app.get(
     "PAINEL_DELIVERY",
     "FUNCIONARIO",
     "ATENDENTE",
-    "MOTOBOY",
     "MESA",
   ),
   enforceOrderOwnership,
@@ -477,7 +478,7 @@ app.patch(
 app.patch(
   "/api/orders/:orderId/assign-motoboy",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA", "COZINHA_DELIVERY"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA_DELIVERY"),
   (req, res, next) => orderController.assignMotoboy(req, res, next),
 );
 
@@ -755,6 +756,7 @@ app.get(
 app.put(
   "/api/me/whatsapp-promo",
   authenticateToken,
+  denyTotemSession,
   jsonRoute(async (req) => {
     await whatsappService.setPromoOptIn(req.user.id, req.body?.aceita === true);
     return { aceita: req.body?.aceita === true };
@@ -832,7 +834,7 @@ app.post(
 app.post(
   "/api/orders/:orderId/aceitar",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "PAINEL_DELIVERY"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "PAINEL_DELIVERY"),
   (req, res, next) => orderController.accept(req, res, next),
 );
 

@@ -276,3 +276,42 @@ describe("maquininha Mercado Pago Point (API de Orders)", () => {
     expect(orderRepository.updateStatus).toHaveBeenCalledWith(pedido.id, "CANCELADO");
   });
 });
+
+describe("webhook falso do Mercado Pago", () => {
+  beforeEach(() => {
+    vi.stubGlobal("fetch", vi.fn());
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("order inexistente no MP não aprova o pedido citado no aviso", async () => {
+    const pedido = pedidoTotem({ externalPayload: null });
+    fetch.mockResolvedValue(jsonResponse(404, { message: "not found" }));
+    const { service, orderRepository } = montar(pedido);
+
+    const result = await service.handlePaymentWebhook({
+      type: "order",
+      action: "order.processed",
+      data: { id: "ORDFAKE1", external_reference: pedido.id },
+    });
+
+    expect(result.ignored).toBe(true);
+    expect(orderRepository.updatePaymentStatus).not.toHaveBeenCalled();
+  });
+
+  it("vale o pedido do Mercado Pago, não o número escrito no aviso", async () => {
+    const pedido = pedidoTotem({ externalPayload: null });
+    fetch.mockResolvedValue(jsonResponse(200, mpOrder(pedido)));
+    const { service, orderRepository } = montar(pedido);
+
+    await service.handlePaymentWebhook({
+      type: "order",
+      action: "order.processed",
+      data: { id: MP_ORDER, external_reference: "pedido-de-outra-pessoa" },
+    });
+
+    expect(orderRepository.findById).toHaveBeenCalledWith(pedido.id);
+    expect(orderRepository.findById).not.toHaveBeenCalledWith("pedido-de-outra-pessoa");
+  });
+});

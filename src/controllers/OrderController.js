@@ -86,6 +86,7 @@ export class OrderController {
       const updatedOrder = await orderService.updateOrderStatus(
         req.params.orderId,
         status,
+        req.user,
       );
 
       return res.status(200).json({
@@ -100,9 +101,12 @@ export class OrderController {
   async getById(req, res, next) {
     try {
       const order = await orderService.getOrderById(req.params.orderId);
+      // O código de entrega é só do cliente (e da mesa, dona do pedido)
+      const isOwner = ["CLIENTE", "MESA"].includes(req.user?.role);
+      const { deliveryCode, ...staffView } = order ?? {};
 
       return res.status(200).json({
-        data: order,
+        data: isOwner ? order : staffView,
       });
     } catch (error) {
       return this.#handleError(error, next);
@@ -294,6 +298,7 @@ export class OrderController {
           : payLater && paymentStatus === "PENDENTE"
             ? "PAGAR_DEPOIS"
             : undefined,
+        req.user,
       );
       return res
         .status(200)
@@ -349,9 +354,11 @@ export class OrderController {
       const v1Part = xSignature.split(",").find((p) => p.startsWith("v1="));
 
       if (!tsPart || !v1Part) {
-        console.warn(
-          "[webhook] HMAC: header x-signature ausente ou mal-formado. Ignorando.",
+        // Sem assinatura não dá para saber se veio do Mercado Pago: descarta
+        console.error(
+          "[webhook] x-signature ausente ou mal-formado: aviso descartado.",
         );
+        return res.status(200).json({ message: "OK" });
       } else {
         const timestamp = tsPart.slice(3);
         const receivedHmac = v1Part.slice(3);

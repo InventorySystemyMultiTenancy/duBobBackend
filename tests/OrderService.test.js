@@ -19,7 +19,11 @@ describe("OrderService", () => {
 
   it("deve permitir transicao valida de status", async () => {
     const orderRepository = {
-      findById: vi.fn(async () => ({ id: "order-1", status: "RECEBIDO" })),
+      findById: vi.fn(async () => ({
+        id: "order-1",
+        status: "RECEBIDO",
+        externalPayload: { aceite: { em: "2026-12-08T10:00:00Z" } },
+      })),
       updateStatus: vi.fn(async (_id, status) => ({ status })),
     };
 
@@ -29,6 +33,47 @@ describe("OrderService", () => {
 
     expect(updated.status).toBe("PREPARANDO");
     expect(orderRepository.updateStatus).toHaveBeenCalledOnce();
+  });
+
+  it("pedido de delivery não aceito no painel não anda", async () => {
+    const orderRepository = {
+      findById: vi.fn(async () => ({ id: "order-1", status: "RECEBIDO" })),
+      updateStatus: vi.fn(),
+    };
+    const service = new OrderService(orderRepository, {}, {});
+    await expect(service.updateOrderStatus("order-1", "PREPARANDO")).rejects.toThrow(
+      "Painel Delivery",
+    );
+    expect(orderRepository.updateStatus).not.toHaveBeenCalled();
+  });
+
+  it("cozinha do salão não mexe em pedido de delivery, e vice-versa", async () => {
+    const delivery = { id: "d1", status: "PREPARANDO", externalPayload: { aceite: {} } };
+    const mesa = { id: "m1", status: "PREPARANDO", mesaId: "mesa-1" };
+    const repo = (order) => ({
+      findById: vi.fn(async () => order),
+      updateStatus: vi.fn(async (_id, status) => ({ status })),
+    });
+    await expect(
+      new OrderService(repo(delivery), {}, {}).updateOrderStatus("d1", "PRONTO", { role: "COZINHA" }),
+    ).rejects.toThrow("cozinha delivery");
+    await expect(
+      new OrderService(repo(mesa), {}, {}).updateOrderStatus("m1", "PRONTO", { role: "COZINHA_DELIVERY" }),
+    ).rejects.toThrow("cozinha do salão");
+  });
+
+  it("entrega do nosso motoboy só termina com o código", async () => {
+    const order = {
+      id: "o1",
+      status: "SAIU_PARA_ENTREGA",
+      isPickup: false,
+      assignedMotoboyId: "moto-1",
+      externalPayload: { aceite: {} },
+    };
+    const repo = { findById: vi.fn(async () => order), updateStatus: vi.fn() };
+    await expect(
+      new OrderService(repo, {}, {}).updateOrderStatus("o1", "ENTREGUE", { role: "ADMIN" }),
+    ).rejects.toThrow("código");
   });
 
   it("deve bloquear transicao invalida de status", async () => {

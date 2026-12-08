@@ -7,6 +7,7 @@ vi.mock("../src/realtime/socketServer.js", () => ({
 }));
 
 const { nextOrderNumber } = await import("../src/services/OrderService.js");
+const { orderNumberKind, ORDER_NUMBER_RANGES } = await import("../src/lib/orderNumber.js");
 
 function fakeDb({ sequence }) {
   const fila = [...sequence];
@@ -17,7 +18,29 @@ function fakeDb({ sequence }) {
   };
 }
 
-describe("número do pedido (1 a 1000)", () => {
+describe("faixas do número do pedido", () => {
+  it("loja de 1 a 99 e delivery de 200 a 299", () => {
+    expect(ORDER_NUMBER_RANGES.LOJA).toMatchObject({ min: 1, max: 99 });
+    expect(ORDER_NUMBER_RANGES.DELIVERY).toMatchObject({ min: 200, max: 299 });
+  });
+
+  it("mesa, comanda, totem e balcão são da loja; site e iFood são delivery", () => {
+    expect(orderNumberKind({ mesaId: "m1" })).toBe("LOJA");
+    expect(orderNumberKind({ comandaId: "c1" })).toBe("LOJA");
+    expect(orderNumberKind({ notes: "Pedido feito no Totem 2" })).toBe("LOJA");
+    expect(orderNumberKind({ paymentMethod: "MAQUININHA_TOTEM" })).toBe("LOJA");
+    expect(orderNumberKind({ notes: "Pedido no Caixa | Cliente: Ana" })).toBe("LOJA");
+    expect(orderNumberKind({ notes: "Ref: casa azul", paymentMethod: "PIX" })).toBe("DELIVERY");
+  });
+
+  it("usa a sequência da faixa pedida", async () => {
+    const db = fakeDb({ sequence: [5] });
+    await nextOrderNumber(db, "LOJA");
+    expect(db.$queryRaw.mock.calls[0]).toContain('"OrderNumberLoja_seq"');
+  });
+});
+
+describe("número do pedido", () => {
   it("pega o próximo número da sequência", async () => {
     const db = fakeDb({ sequence: [7] });
     expect(await nextOrderNumber(db)).toBe(7);
