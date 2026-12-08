@@ -1,5 +1,5 @@
 import express from "express";
-import { DELIVERY_PAYMENT_NOTES } from "./services/OrderService.js";
+import { DELIVERY_PAYMENT_NOTES, OrderService } from "./services/OrderService.js";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
@@ -25,6 +25,7 @@ import { DeliveryService } from "./services/DeliveryService.js";
 import { deliveryFreightSchema } from "./validators/orderSchemas.js";
 import { emitChamarGarcom } from "./realtime/socketServer.js";
 import { AppSettingRepository } from "./repositories/AppSettingRepository.js";
+import { OrderRepository } from "./repositories/OrderRepository.js";
 import { PaymentSettingsService } from "./services/PaymentSettingsService.js";
 import { MercadoPagoPointService } from "./services/MercadoPagoPointService.js";
 import { SumUpPaymentService } from "./services/SumUpPaymentService.js";
@@ -1096,6 +1097,32 @@ app.post(
   },
 );
 
+// Liga à mão um pagamento do caixa do delivery a um pedido
+const linkOrderService = new OrderService(
+  undefined,
+  undefined,
+  undefined,
+  undefined,
+  paymentSettingsService,
+  mercadoPagoPointService,
+);
+app.post(
+  "/api/admin/settings/payment/mercadopago/delivery-pos/payments/:paymentId/link",
+  authenticateToken,
+  authorizeRoles("ADMIN"),
+  async (req, res, next) => {
+    try {
+      const data = await linkOrderService.linkDeliveryPayment(
+        req.params.paymentId,
+        String(req.body?.orderId ?? ""),
+      );
+      return res.status(200).json({ data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
 app.get(
   "/api/admin/settings/payment/mercadopago/delivery-pos/payments",
   authenticateToken,
@@ -1103,9 +1130,29 @@ app.get(
   async (req, res, next) => {
     try {
       const data = await mercadoPagoPointService.listDeliveryPayments(req.query.days);
-      // Motivo de cada pagamento que ficou sem pedido (da baixa automática)
+      // Pagamento aprovado sem pedido: o motivo (da baixa automática) e os
+      // pedidos em aberto com o mesmo valor, para ligar à mão
+      const repo = new OrderRepository();
       for (const payment of data?.payments ?? []) {
-        if (!payment.order) payment.motivo = DELIVERY_PAYMENT_NOTES.get(String(payment.id)) ?? null;
+        if (payment.order) continue;
+        payment.motivo = DELIVERY_PAYMENT_NOTES.get(String(payment.id)) ?? null;
+        if (["approved", "authorized"].includes(payment.status)) {
+          const rows = await repo.findOpenOrdersByAmount(
+            Math.round(Number(payment.amount) * 100),
+            req.query.days,
+          );
+          payment.candidatos = rows.map((row) => ({
+            id: row.id,
+            number: row.number,
+            status: row.status,
+            paymentMethod: row.paymentMethod,
+            isPickup: row.isPickup,
+            address: row.deliveryAddress,
+            notes: row.notes,
+            createdAt: row.createdAt,
+            user: row.userName ? { name: row.userName } : null,
+          }));
+        }
       }
       return res.status(200).json({ data });
     } catch (err) {

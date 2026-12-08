@@ -520,6 +520,28 @@ export class OrderRepository {
     `;
   }
 
+  // Pedidos em aberto (não pagos) com esse valor: para ligar à mão um
+  // pagamento do caixa do delivery
+  async findOpenOrdersByAmount(amountCents, days = 2) {
+    const amountDecimal = (amountCents / 100).toFixed(2);
+    const range = Math.min(Math.max(Number(days) || 2, 1), 30) + 1;
+    return prisma.$queryRaw`
+      SELECT o.id, o.number, o.status::text AS status, o."paymentMethod"::text AS "paymentMethod",
+             o."isPickup", o."deliveryAddress", o.notes, o."createdAt", u.name AS "userName"
+      FROM "Order" o
+      LEFT JOIN "User" u ON u.id = o."userId"
+      WHERE o."paymentStatus"::text NOT IN ('APROVADO', 'ESTORNADO')
+        AND o.status::text <> 'CANCELADO'
+        AND o."externalSource" IS NULL
+        AND o."mesaId" IS NULL
+        AND o."comandaId" IS NULL
+        AND ROUND(o.total::numeric, 2) = ${parseFloat(amountDecimal)}
+        AND o."createdAt" >= NOW() - make_interval(days => ${range}::int)
+      ORDER BY o."createdAt" DESC
+      LIMIT 10
+    `;
+  }
+
   async findPendingTerminalOrderByAmount(amountCents) {
     const amountDecimal = (amountCents / 100).toFixed(2);
     const rows = await prisma.$queryRaw`

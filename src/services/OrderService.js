@@ -1262,6 +1262,58 @@ export class OrderService {
     }
   }
 
+  // Liga à mão um pagamento do caixa do delivery a um pedido (quando a baixa
+  // automática não soube qual era). Confere no Mercado Pago que o pagamento
+  // foi aprovado, é do caixa do delivery e tem o valor do pedido.
+  async linkDeliveryPayment(paymentId, orderId) {
+    const id = String(paymentId ?? "").replace(/\D/g, "");
+    if (!id || !orderId) throw new AppError("Escolha o pagamento e o pedido.", 422);
+
+    const order = await this.orderRepository.findById(orderId);
+    if (!order) throw new AppError("Pedido não encontrado.", 404);
+    if (order.externalSource) throw new AppError("Pedido do iFood é pago no iFood.", 409);
+    if (order.status === "CANCELADO") throw new AppError("Esse pedido foi cancelado.", 409);
+    if (order.paymentStatus === "APROVADO") throw new AppError("Esse pedido já está pago.", 409);
+
+    const ligado = await prisma.payment.findFirst({
+      where: { externalId: id },
+      select: { orderId: true },
+    });
+    if (ligado && ligado.orderId !== orderId) {
+      throw new AppError("Esse pagamento já está ligado a outro pedido.", 409);
+    }
+
+    const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
+    if (!mpToken) throw new AppError("Mercado Pago não configurado.", 422);
+    const paymentData = await new MPPayment(new MercadoPagoConfig({ accessToken: mpToken }))
+      .get({ id })
+      .catch(() => null);
+    if (!paymentData) throw new AppError("Pagamento não encontrado no Mercado Pago.", 404);
+    if (!["approved", "authorized"].includes(String(paymentData.status))) {
+      throw new AppError("Esse pagamento não está aprovado.", 409);
+    }
+    const pos = await this.mercadoPagoPointService?.getDeliveryPos?.();
+    if (!pos || !paymentIsFromPos(paymentData, pos)) {
+      throw new AppError("Esse pagamento não é do caixa do delivery.", 409);
+    }
+    if (toCents(paymentData.transaction_amount) !== toCents(order.total)) {
+      throw new AppError("O valor do pagamento é diferente do valor do pedido.", 409);
+    }
+
+    const paymentMethod = MP_PAYMENT_TYPE_METHOD[paymentData.payment_type_id] ?? "CREDITO";
+    await this.paymentRepository.upsertFromWebhook({
+      orderId,
+      externalId: id,
+      status: "APROVADO",
+      payload: { ligadoManualmente: true, paymentType: paymentData.payment_type_id ?? null },
+      amount: order.total,
+    });
+    await this.orderRepository.updatePaymentStatus(orderId, "APROVADO", paymentMethod);
+    DELIVERY_PAYMENT_NOTES.delete(id);
+    emitPaymentUpdated({ orderId, userId: order.userId, paymentStatus: "APROVADO", paymentMethod });
+    return { orderId, paymentId: id, paymentMethod };
+  }
+
   // Garantia da baixa automática: confere os pagamentos aprovados do caixa do
   // delivery que ainda não têm pedido e passa cada um pelo mesmo caminho do
   // aviso do Mercado Pago (se o aviso não chegou ou falhou, a baixa sai aqui).
