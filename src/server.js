@@ -5,6 +5,7 @@ import { initializeSocketServer, onOrderEvent } from "./realtime/socketServer.js
 import { prisma } from "./lib/prisma.js";
 import { whatsappService } from "./services/WhatsappService.js";
 import { ifoodService } from "./services/IfoodService.js";
+import { OrderService } from "./services/OrderService.js";
 
 dotenv.config();
 
@@ -378,6 +379,15 @@ runMigrations().then(() => {
   // Pedidos do iFood (só consulta se estiver ligado no admin)
   onOrderEvent((type, payload) => ifoodService.onOrderEvent(type, payload));
   ifoodService.iniciar();
+  // Caixa do delivery: confere a cada minuto os pagamentos das maquininhas
+  // que ainda não deram baixa em nenhum pedido
+  const conferenciaCaixa = new OrderService();
+  const conferirCaixa = () =>
+    conferenciaCaixa.reconcileDeliveryPayments().catch((err) =>
+      console.warn("[caixa delivery] conferência:", err.message),
+    );
+  setTimeout(conferirCaixa, 20_000);
+  setInterval(conferirCaixa, 60_000);
   server.listen(port, () => {
     console.log(`API Dubob rodando na porta ${port}`);
   });

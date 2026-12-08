@@ -104,6 +104,9 @@ const isDeliveryOrder = (order) => orderNumberKind(order) === "DELIVERY";
 // Formas que a equipe marca à mão (caixa, painel delivery, motoboy)
 // Delivery não aceita dinheiro: Pix ou cartão na maquininha
 const MANUAL_PAYMENT_METHODS = ["PIX", "CREDITO", "DEBITO"];
+// Conferência dos pagamentos do caixa do delivery (tentativas por pagamento)
+const RECONCILE_TRIES = new Map();
+const RECONCILE_MAX_TRIES = 5;
 // Formas que já são cobradas na entrega (dinheiro, cartão na maquininha)
 const PAY_ON_DELIVERY_METHODS = ["DINHEIRO", "PRESENCIAL", "PAGAR_DEPOIS"];
 
@@ -1236,6 +1239,28 @@ export class OrderService {
     } catch (err) {
       console.warn("[webhook] Falha ao casar pagamento do delivery:", err.message);
       return null;
+    }
+  }
+
+  // Garantia da baixa automática: confere os pagamentos aprovados do caixa do
+  // delivery que ainda não têm pedido e passa cada um pelo mesmo caminho do
+  // aviso do Mercado Pago (se o aviso não chegou ou falhou, a baixa sai aqui).
+  async reconcileDeliveryPayments() {
+    const result = await this.mercadoPagoPointService?.listDeliveryPayments?.(1);
+    for (const payment of result?.payments ?? []) {
+      if (payment.order || payment.status !== "approved") continue;
+      const tries = RECONCILE_TRIES.get(payment.id) ?? 0;
+      if (tries >= RECONCILE_MAX_TRIES) continue;
+      RECONCILE_TRIES.set(payment.id, tries + 1);
+      try {
+        const done = await this.handlePaymentWebhook({ type: "payment", data: { id: payment.id } });
+        if (done?.orderId) {
+          console.log(`[caixa delivery] Pagamento ${payment.id} -> pedido ${done.orderId}`);
+          RECONCILE_TRIES.set(payment.id, RECONCILE_MAX_TRIES);
+        }
+      } catch (err) {
+        console.warn(`[caixa delivery] Pagamento ${payment.id}:`, err.message);
+      }
     }
   }
 

@@ -108,3 +108,25 @@ describe("maquininha do delivery", () => {
     expect(orderRepository.findPendingDeliveryOrdersByAmount).not.toHaveBeenCalled();
   });
 });
+
+describe("conferência do caixa do delivery", () => {
+  it("passa pagamento aprovado sem pedido pelo caminho do aviso", async () => {
+    const { OrderService } = await import("../src/services/OrderService.js");
+    const service = new OrderService({}, {}, {}, {}, {}, {
+      listDeliveryPayments: async () => ({
+        payments: [
+          { id: "111", status: "approved", order: null },
+          { id: "222", status: "approved", order: { id: "x" } },
+          { id: "333", status: "rejected", order: null },
+        ],
+      }),
+    });
+    const calls = [];
+    service.handlePaymentWebhook = async (payload) => {
+      calls.push(payload.data.id);
+      return { orderId: "o1" };
+    };
+    await service.reconcileDeliveryPayments();
+    expect(calls).toEqual(["111"]);
+  });
+});
