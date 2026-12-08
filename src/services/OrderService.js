@@ -101,7 +101,8 @@ const DELIVERY_ONLY_ROLES = new Set(["PAINEL_DELIVERY", "COZINHA_DELIVERY"]);
 const isDeliveryOrder = (order) => orderNumberKind(order) === "DELIVERY";
 
 // Formas que a equipe marca à mão (caixa, painel delivery, motoboy)
-const MANUAL_PAYMENT_METHODS = ["DINHEIRO", "PIX", "CREDITO", "DEBITO"];
+// Delivery não aceita dinheiro: Pix ou cartão na maquininha
+const MANUAL_PAYMENT_METHODS = ["PIX", "CREDITO", "DEBITO"];
 // Formas que já são cobradas na entrega (dinheiro, cartão na maquininha)
 const PAY_ON_DELIVERY_METHODS = ["DINHEIRO", "PRESENCIAL", "PAGAR_DEPOIS"];
 
@@ -1227,6 +1228,9 @@ export class OrderService {
       if (!["APROVADO", "PENDENTE"].includes(paymentStatus)) {
         throw new AppError("No painel dá só para marcar como pago ou não pago.", 403);
       }
+      if (paymentStatus === "APROVADO" && !MANUAL_PAYMENT_METHODS.includes(paymentMethod)) {
+        throw new AppError("Delivery não aceita dinheiro: Pix, crédito ou débito.", 422);
+      }
     }
     const updated = await this.orderRepository.updatePaymentStatus(
       orderId,
@@ -2012,6 +2016,10 @@ export class OrderService {
     }
 
     if (user?.role === "MOTOBOY") {
+      // Delivery não aceita dinheiro: Pix ou cartão na maquininha
+      if (paymentMethod && !MANUAL_PAYMENT_METHODS.includes(paymentMethod)) {
+        throw new AppError("Delivery não aceita dinheiro: Pix, crédito ou débito.", 422);
+      }
       if (order.status !== "SAIU_PARA_ENTREGA") {
         throw new AppError(
           "Apenas pedidos em entrega podem ser marcados como pagos.",
