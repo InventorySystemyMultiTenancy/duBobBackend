@@ -526,6 +526,16 @@ export class IfoodService {
     return { local, client };
   }
 
+  // Aceite no Painel Delivery: confirma no iFood se ainda não foi confirmado
+  // (com "Confirmar pedidos automaticamente" ligado, já foi).
+  async confirmarPedido(orderId) {
+    const { local, client } = await this.#context(orderId);
+    if (local.status === "CANCELADO") throw new AppError("O pedido foi cancelado no iFood.", 409);
+    if (local.externalPayload?.confirmado) return;
+    await viaIfood(client.confirm(local.externalId));
+    await this.#updateMeta(local, { confirmado: true });
+  }
+
   async motivosCancelamento(orderId) {
     const { local, client } = await this.#context(orderId);
     const reasons = await viaIfood(client.cancellationReasons(local.externalId));

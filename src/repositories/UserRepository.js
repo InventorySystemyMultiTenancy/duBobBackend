@@ -17,18 +17,21 @@ const mapRow = (row) => ({
   createdAt: row.createdAt ?? row.createdat,
 });
 
+// Perfis criados depois do banco: garante o valor no enum antes de usar
+const LATE_ROLES = ["TV", "PAINEL_DELIVERY"];
+
 async function ensureRoleValue(role) {
-  if (role !== "TV") return;
+  if (!LATE_ROLES.includes(role)) return;
 
   await prisma.$executeRawUnsafe(`
     DO $$
     BEGIN
       IF NOT EXISTS (
         SELECT 1 FROM pg_enum
-        WHERE enumlabel = 'TV'
+        WHERE enumlabel = '${role}'
           AND enumtypid = '"Role"'::regtype
       ) THEN
-        ALTER TYPE "Role" ADD VALUE 'TV';
+        ALTER TYPE "Role" ADD VALUE '${role}';
       END IF;
     END $$
   `);
@@ -89,6 +92,7 @@ export class UserRepository {
       "ATENDENTE",
       "COZINHA",
       "COZINHA_DELIVERY",
+      "PAINEL_DELIVERY",
       "MOTOBOY",
       "TV",
       "CLIENTE",

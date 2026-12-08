@@ -74,7 +74,7 @@ export function montarMensagemPromo(modelo, nome) {
 }
 
 // Textos padrão dos avisos; o admin pode editar cada um.
-// Variáveis: {nome}, {pedido}, {motoboy}, {codigo}
+// Variáveis: {nome}, {pedido}, {motoboy}, {codigo}, {motivo}
 export const TEXTOS_PADRAO = {
   CONFIRMADO: "Oi, {nome}! 💜 Recebemos seu pedido {pedido} no Dubob e ele já está sendo preparado.",
   SAIU:
@@ -82,8 +82,11 @@ export const TEXTOS_PADRAO = {
     "Código de entrega: *{codigo}* — informe ao motoboy quando receber.",
   ENTREGUE: "Pedido {pedido} entregue! Obrigado por pedir no Dubob 💜",
   CANCELADO:
-    "Oi, {nome}! Seu pedido {pedido} foi cancelado. Se tiver alguma dúvida, fale com a gente.",
+    "Oi, {nome}! Seu pedido {pedido} foi cancelado.\nMotivo: {motivo}\n\n" +
+    "Se tiver alguma dúvida, fale com a gente.",
 };
+// Sem o dado, a linha inteira dessas variáveis sai do texto
+const VARIAVEIS_DE_LINHA = ["codigo", "motivo"];
 const TEXTO_MAX = 1000;
 
 // Troca as variáveis; quando falta o dado, tira o trecho sem deixar buraco
@@ -94,7 +97,7 @@ export function preencherTexto(modelo, valores) {
     const marca = new RegExp(`\\{${chave}\\}`, "gi");
     if (valor) {
       texto = texto.replace(marca, valor);
-    } else if (chave === "codigo") {
+    } else if (VARIAVEIS_DE_LINHA.includes(chave)) {
       // sem "g": o test() com "g" guarda posição entre chamadas
       const naLinha = new RegExp(`\\{${chave}\\}`, "i");
       texto = texto
@@ -111,8 +114,13 @@ export function preencherTexto(modelo, valores) {
 }
 
 export function montarMensagem(etapa, pedido, textos = TEXTOS_PADRAO) {
-  const modelo = textos?.[etapa] || TEXTOS_PADRAO[etapa] || TEXTOS_PADRAO.CANCELADO;
+  let modelo = textos?.[etapa] || TEXTOS_PADRAO[etapa] || TEXTOS_PADRAO.CANCELADO;
+  const motivo =
+    etapa === ETAPAS.CANCELADO ? String(pedido.motivoCancelamento ?? "").trim() : "";
+  // Texto editado no admin sem {motivo}: o motivo vai no fim mesmo assim
+  if (motivo && !/\{motivo\}/i.test(modelo)) modelo = `${modelo}\nMotivo: {motivo}`;
   const texto = preencherTexto(modelo, {
+    motivo,
     nome: primeiroNome(pedido.userName),
     // Número de 1 a 1000; pedido antigo (sem número) usa o fim do id
     pedido: pedido.number
@@ -141,11 +149,8 @@ export function etapaDoEvento(tipo, payload) {
     if (payload.status === "CANCELADO") return ETAPAS.CANCELADO;
     return null;
   }
-  if (tipo === "pagamento") {
-    // Pago, ou liberado para a cozinha pelo caixa ("paga na entrega")
-    if (payload.paymentStatus === "APROVADO") return ETAPAS.CONFIRMADO;
-    if (payload.paymentMethod === "PAGAR_DEPOIS") return ETAPAS.CONFIRMADO;
-  }
+  // Confirmado quando o Painel Delivery aceita o pedido (pago ou não)
+  if (tipo === "aceite") return ETAPAS.CONFIRMADO;
   return null;
 }
 
@@ -500,6 +505,36 @@ export class WhatsappService {
     } catch (error) {
       console.error("[whatsapp] aviso do pedido:", error.message);
       return null;
+    }
+  }
+
+  // Recusa no Painel Delivery: avisa o cliente com o motivo mesmo que o aviso
+  // de "cancelado" esteja desligado no admin. Diz se o aviso foi para a fila.
+  async avisarCancelamento(orderId) {
+    try {
+      const config = await this.lerConfig();
+      if (!config.ativo) return { avisado: false, erro: "avisos de WhatsApp desligados" };
+      const pedido = await this.repo.findOrderForNotice(orderId);
+      if (!pedido || pedido.mesaId || pedido.comandaId || pedido.externalSource) {
+        return { avisado: false, erro: "pedido sem aviso de WhatsApp" };
+      }
+      const telefone = normalizarTelefone(pedido.contactPhone || pedido.userPhone);
+      if (!telefone) return { avisado: false, erro: "cliente sem celular cadastrado" };
+      if (await this.repo.isOptedOut(telefone)) {
+        return { avisado: false, erro: "cliente pediu para não receber avisos" };
+      }
+      // Se o aviso automático de cancelado já entrou na fila, é o mesmo texto
+      const novo = await this.repo.enqueue({
+        orderId: pedido.id,
+        etapa: ETAPAS.CANCELADO,
+        telefone,
+        texto: montarMensagem(ETAPAS.CANCELADO, pedido, config.textos),
+      });
+      if (novo) this.agendar(1000);
+      return { avisado: true, erro: null };
+    } catch (error) {
+      console.error("[whatsapp] aviso de recusa:", error.message);
+      return { avisado: false, erro: error.message };
     }
   }
 

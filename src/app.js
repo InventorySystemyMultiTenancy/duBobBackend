@@ -320,6 +320,7 @@ app.get(
     "ATENDENTE",
     "COZINHA",
     "COZINHA_DELIVERY",
+    "PAINEL_DELIVERY",
     "TV",
   ),
   (req, res, next) => orderController.listAll(req, res, next),
@@ -456,6 +457,7 @@ app.get(
     "ADMIN",
     "COZINHA",
     "COZINHA_DELIVERY",
+    "PAINEL_DELIVERY",
     "FUNCIONARIO",
     "ATENDENTE",
     "MOTOBOY",
@@ -468,7 +470,7 @@ app.get(
 app.patch(
   "/api/orders/:orderId/cancel",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "COZINHA_DELIVERY"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "COZINHA_DELIVERY", "PAINEL_DELIVERY"),
   (req, res, next) => orderController.cancel(req, res, next),
 );
 
@@ -539,7 +541,7 @@ app.patch(
 app.patch(
   "/api/orders/:orderId/payment-status",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "PAINEL_DELIVERY"),
   (req, res, next) => orderController.adminUpdatePaymentStatus(req, res, next),
 );
 
@@ -796,7 +798,13 @@ app.post(
 
 // Ações da cozinha num pedido do iFood (cancelar com motivo, responder ao
 // pedido de cancelamento do cliente)
-const IFOOD_ORDER_ROLES = ["ADMIN", "FUNCIONARIO", "ATENDENTE", "COZINHA_DELIVERY"];
+const IFOOD_ORDER_ROLES = [
+  "ADMIN",
+  "FUNCIONARIO",
+  "ATENDENTE",
+  "COZINHA_DELIVERY",
+  "PAINEL_DELIVERY",
+];
 
 app.get(
   "/api/ifood/orders/:orderId/motivos-cancelamento",
@@ -817,6 +825,15 @@ app.post(
   authenticateToken,
   authorizeRoles(...IFOOD_ORDER_ROLES),
   jsonRoute((req) => ifoodService.responderDisputa(req.params.orderId, req.body ?? {})),
+);
+
+// Painel Delivery: o pedido do site ou do iFood só vai para a cozinha
+// delivery depois de aceito aqui (o pagamento fica acertado no aceite).
+app.post(
+  "/api/orders/:orderId/aceitar",
+  authenticateToken,
+  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "PAINEL_DELIVERY"),
+  (req, res, next) => orderController.accept(req, res, next),
 );
 
 // Configuração de pagamento: qual banco cobra nas maquininhas

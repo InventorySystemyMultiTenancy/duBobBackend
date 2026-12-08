@@ -33,7 +33,9 @@ import {
   EXTERNAL_MOTOBOY_ID,
   isExternalMotoboy,
 } from "../lib/externalMotoboy.js";
+import { ifoodService } from "./IfoodService.js";
 import {
+  emitOrderAccepted,
   emitOrderCreated,
   emitMotoboyLocation,
   emitOrderStatusUpdated,
@@ -48,6 +50,11 @@ const ORDER_TRANSITIONS = {
   ENTREGUE: [],
   CANCELADO: [],
 };
+
+const PHONE_ROLES = new Set(["ADMIN", "FUNCIONARIO", "ATENDENTE", "PAINEL_DELIVERY"]);
+
+// Formas que a equipe marca à mão (caixa, painel delivery, motoboy)
+const MANUAL_PAYMENT_METHODS = ["DINHEIRO", "PIX", "CREDITO", "DEBITO"];
 
 const PAYMENT_STATUS_MAP = {
   approved: "APROVADO",
@@ -494,6 +501,36 @@ export class OrderService {
       ...(refunded ? { paymentStatus: "ESTORNADO" } : {}),
       estorno,
     };
+  }
+
+  // Painel Delivery aceita o pedido do site ou do iFood. Só depois disso a
+  // cozinha delivery vê o pedido. No aceite o atendente diz se o cliente já
+  // pagou (e como) ou se paga na entrega; o pedido do iFood é confirmado lá.
+  async acceptOrder(orderId, { pagamento, formaPagamento, user } = {}) {
+    const order = await this.orderRepository.findById(orderId);
+    if (!order) throw new AppError("Pedido não encontrado.", 404);
+    if (order.mesaId || order.comandaId) {
+      throw new AppError("Pedido de mesa ou comanda não passa pelo painel delivery.", 409);
+    }
+    if (order.status === "CANCELADO") throw new AppError("Esse pedido foi cancelado.", 409);
+    if (order.externalPayload?.aceite) return { ...order, aceito: true };
+
+    if (order.externalSource === "IFOOD") {
+      await ifoodService.confirmarPedido(orderId);
+    } else if (pagamento === "PAGO" && order.paymentStatus !== "APROVADO") {
+      if (!MANUAL_PAYMENT_METHODS.includes(formaPagamento)) {
+        throw new AppError("Escolha como o cliente pagou.", 422);
+      }
+      await this.adminSetPaymentStatus(orderId, "APROVADO", formaPagamento);
+    }
+
+    const aceite = {
+      em: new Date().toISOString(),
+      por: user?.name || user?.email || null,
+    };
+    await this.orderRepository.mergeExternalPayload(orderId, { aceite });
+    emitOrderAccepted({ orderId, userId: order.userId, aceito: true });
+    return { ...order, aceito: true, externalPayload: { ...(order.externalPayload ?? {}), aceite } };
   }
 
   async #refundPayment(order, refund) {
@@ -1296,7 +1333,7 @@ export class OrderService {
           o.paymentMethod === "MAQUININHA_TOTEM" ||
           String(o.notes || "").includes("Pedido feito no Totem") ||
           String(o.notes || "").includes("Pedido no Caixa");
-        if (user?.role === "COZINHA_DELIVERY") {
+        if (user?.role === "COZINHA_DELIVERY" || user?.role === "PAINEL_DELIVERY") {
           return !o.mesaId && !o.comandaId && !isTotemOrder;
         }
         if (user?.role === "COZINHA") {
@@ -1319,11 +1356,16 @@ export class OrderService {
         });
       }
 
+      // Telefone do cliente só para quem atende o pedido (não para a TV)
+      const showPhone = PHONE_ROLES.has(user?.role);
       // A tela de cancelar avisa se o estorno é automático ou manual
       return filtered.map((o) => {
         const refund = getRefundInfo(o);
+        const { contactPhone, ...rest } = o;
         return {
-          ...o,
+          ...rest,
+          ...(showPhone ? { contactPhone: contactPhone ?? o.user?.phone ?? null } : {}),
+          user: o.user && { id: o.user.id, name: o.user.name },
           estorno: refund && { tipo: refund.tipo, provedor: refund.provedor },
         };
       });

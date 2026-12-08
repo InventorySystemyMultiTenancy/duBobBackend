@@ -268,7 +268,7 @@ export class OrderRepository {
     const ph = orderIds.map((_, i) => `$${i + 1}`).join(", ");
     try {
       return await prisma.$queryRawUnsafe(
-        `SELECT u.id, u.name FROM "User" u
+        `SELECT u.id, u.name, u.phone FROM "User" u
          WHERE u.id IN (
            SELECT DISTINCT "userId" FROM "Order"
            WHERE id IN (${ph}) AND "userId" IS NOT NULL
@@ -740,7 +740,7 @@ export class OrderRepository {
           o."deliveryAddress", o.notes, o."paymentMethod",
           o.total, o."deliveryFee", o."deliveryLat", o."deliveryLon",
           o."isPickup", o."number", o."assignedMotoboyId", o."deliveryCode",
-          o."terminalIntentId",
+          o."terminalIntentId", o."contactPhone",
           o."externalSource", o."externalDisplayId", o."externalPayload",
           o."createdAt", o."updatedAt", o."deliveredAt"
         FROM "Order" o
@@ -890,7 +890,7 @@ export class OrderRepository {
         o."paymentStatus"::text AS "paymentStatus",
         o."deliveryAddress", o.notes, o."paymentMethod",
         o.total, o."deliveryFee", o."deliveryLat", o."deliveryLon",
-        o."isPickup", o."number", o."assignedMotoboyId",
+        o."isPickup", o."number", o."assignedMotoboyId", o."externalPayload",
         o."createdAt", o."updatedAt", o."deliveredAt"
       FROM "Order" o
       WHERE o.status::text <> 'CANCELADO'

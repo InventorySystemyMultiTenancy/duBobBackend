@@ -234,6 +234,16 @@ async function runMigrations() {
           ALTER TYPE "Role" ADD VALUE 'TV';
         END IF;
       END $$`,
+    `DO $$
+      BEGIN
+        IF NOT EXISTS (
+          SELECT 1 FROM pg_enum
+          WHERE enumlabel = 'PAINEL_DELIVERY'
+            AND enumtypid = '"Role"'::regtype
+        ) THEN
+          ALTER TYPE "Role" ADD VALUE 'PAINEL_DELIVERY';
+        END IF;
+      END $$`,
     // Cards das opções do açaí (com 4 complementos, sugestão, puro): foto,
     // título e texto editáveis no admin › Açaí › Opções do açaí. Não são vendidos.
     `INSERT INTO "Product" ("id", "name", "description", "category", "isActive", "createdAt", "updatedAt")

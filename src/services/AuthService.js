@@ -11,6 +11,7 @@ const STAFF_ROLES = new Set([
   "ATENDENTE",
   "COZINHA",
   "COZINHA_DELIVERY",
+  "PAINEL_DELIVERY",
   "MOTOBOY",
   "TV",
 ]);

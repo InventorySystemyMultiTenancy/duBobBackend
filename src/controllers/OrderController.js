@@ -11,6 +11,8 @@ import {
   updateOrderStatusSchema,
 } from "../validators/orderSchemas.js";
 
+import { whatsappService } from "../services/WhatsappService.js";
+
 const orderService = new OrderService();
 const paymentSettingsService = new PaymentSettingsService();
 
@@ -220,14 +222,32 @@ export class OrderController {
         motivo: req.body?.motivo,
         user: req.user,
       });
+      // Recusa no Painel Delivery: o cliente recebe o motivo no WhatsApp
+      const whatsapp =
+        req.body?.avisarCliente === true
+          ? await whatsappService.avisarCancelamento(req.params.orderId)
+          : null;
 
       return res.status(200).json({
         message:
           updatedOrder.estorno?.tipo === "AUTOMATICO"
             ? "Pedido cancelado e pagamento estornado."
             : "Pedido cancelado.",
-        data: updatedOrder,
+        data: { ...updatedOrder, whatsapp },
       });
+    } catch (error) {
+      return this.#handleError(error, next);
+    }
+  }
+
+  async accept(req, res, next) {
+    try {
+      const order = await orderService.acceptOrder(req.params.orderId, {
+        pagamento: req.body?.pagamento,
+        formaPagamento: req.body?.formaPagamento,
+        user: req.user,
+      });
+      return res.status(200).json({ message: "Pedido aceito.", data: order });
     } catch (error) {
       return this.#handleError(error, next);
     }

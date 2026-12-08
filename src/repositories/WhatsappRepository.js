@@ -318,6 +318,8 @@ export class WhatsappRepository {
       SELECT o.id, o.status::text AS status, o."paymentStatus"::text AS "paymentStatus",
              o."paymentMethod", o."isPickup", o."mesaId", o."comandaId",
              o."deliveryCode", o."contactPhone", o."number", o."assignedMotoboyId",
+             o."externalSource",
+             o."externalPayload"->'cancelamentoLoja'->>'motivo' AS "motivoCancelamento",
              u.name AS "userName", u.phone AS "userPhone",
              m.name AS "motoboyName"
       FROM "Order" o

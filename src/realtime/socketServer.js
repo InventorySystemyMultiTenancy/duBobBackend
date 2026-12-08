@@ -9,6 +9,7 @@ const STAFF_ROLES = new Set([
   "ATENDENTE",
   "COZINHA",
   "COZINHA_DELIVERY",
+  "PAINEL_DELIVERY",
   "MOTOBOY",
 ]);
 
@@ -106,6 +107,13 @@ export function emitOrderStatusUpdated(payload) {
 export function emitOrderUpdated(payload) {
   if (!ioInstance) return;
   ioInstance.to("staff").emit("order:updated", payload);
+}
+
+// Painel Delivery aceitou o pedido: a cozinha delivery passa a ver e o
+// cliente recebe o aviso de "pedido confirmado".
+export function emitOrderAccepted(payload) {
+  if (ioInstance) ioInstance.to("staff").emit("order:updated", payload);
+  notifyOrderEvent("aceite", payload);
 }
 
 export function emitPaymentUpdated(payload) {

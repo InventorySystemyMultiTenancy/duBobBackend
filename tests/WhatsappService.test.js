@@ -78,8 +78,9 @@ describe("WhatsApp do delivery: regras", () => {
     expect(etapaDoEvento("status", { status: "ENTREGUE" })).toBe("ENTREGUE");
     expect(etapaDoEvento("status", { status: "CANCELADO" })).toBe("CANCELADO");
     expect(etapaDoEvento("status", { status: "PREPARANDO" })).toBeNull();
-    expect(etapaDoEvento("pagamento", { paymentStatus: "APROVADO" })).toBe("CONFIRMADO");
-    expect(etapaDoEvento("pagamento", { paymentStatus: "PENDENTE", paymentMethod: "PAGAR_DEPOIS" })).toBe("CONFIRMADO");
+    // Confirmado sai no aceite do Painel Delivery, não no pagamento
+    expect(etapaDoEvento("aceite", { orderId: "o1" })).toBe("CONFIRMADO");
+    expect(etapaDoEvento("pagamento", { paymentStatus: "APROVADO" })).toBeNull();
     expect(etapaDoEvento("pagamento", { paymentStatus: "RECUSADO" })).toBeNull();
   });
 
@@ -101,6 +102,26 @@ describe("WhatsApp do delivery: regras", () => {
     expect(texto).toContain("saiu para entrega.");
     expect(texto).not.toContain("4821");
     expect(texto).not.toContain("Código");
+  });
+
+  it("cancelado leva o motivo; sem motivo a linha some", () => {
+    const comMotivo = montarMensagem("CANCELADO", {
+      ...pedidoDelivery,
+      motivoCancelamento: "Produto em falta",
+    });
+    expect(comMotivo).toContain("foi cancelado.\nMotivo: Produto em falta");
+    const semMotivo = montarMensagem("CANCELADO", pedidoDelivery);
+    expect(semMotivo).not.toContain("Motivo");
+    expect(semMotivo).toContain("foi cancelado.");
+  });
+
+  it("texto de cancelado editado sem {motivo} recebe o motivo no fim", () => {
+    const texto = montarMensagem(
+      "CANCELADO",
+      { ...pedidoDelivery, motivoCancelamento: "Loja fechada" },
+      { CANCELADO: "Pedido {pedido} cancelado." },
+    );
+    expect(texto).toMatch(/^Pedido #AB12CD cancelado\.\nMotivo: Loja fechada/);
   });
 });
 
