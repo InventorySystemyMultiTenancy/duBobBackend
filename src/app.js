@@ -1123,6 +1123,62 @@ app.post(
   },
 );
 
+// Painel Delivery: pagamentos da maquininha sem pedido, com os pedidos em
+// aberto de mesmo valor para confirmar qual foi pago
+app.get(
+  "/api/delivery-panel/payments",
+  authenticateToken,
+  authorizeRoles("ADMIN", "FUNCIONARIO", "PAINEL_DELIVERY"),
+  async (_req, res, next) => {
+    try {
+      const pos = await mercadoPagoPointService.getDeliveryPos();
+      if (!pos) return res.status(200).json({ data: [] });
+      const data = await mercadoPagoPointService.listDeliveryPayments(1);
+      const repo = new OrderRepository();
+      const result = [];
+      for (const payment of data?.payments ?? []) {
+        if (payment.order || !["approved", "authorized"].includes(payment.status)) continue;
+        const rows = await repo.findOpenOrdersByAmount(Math.round(Number(payment.amount) * 100), 1);
+        result.push({
+          id: payment.id,
+          date: payment.date,
+          amount: payment.amount,
+          paymentType: payment.paymentType,
+          candidatos: rows.map((row) => ({
+            id: row.id,
+            number: row.number,
+            status: row.status,
+            isPickup: row.isPickup,
+            address: row.deliveryAddress,
+            notes: row.notes,
+            createdAt: row.createdAt,
+            user: row.userName ? { name: row.userName } : null,
+          })),
+        });
+      }
+      return res.status(200).json({ data: result });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+app.post(
+  "/api/delivery-panel/payments/:paymentId/link",
+  authenticateToken,
+  authorizeRoles("ADMIN", "FUNCIONARIO", "PAINEL_DELIVERY"),
+  async (req, res, next) => {
+    try {
+      const data = await linkOrderService.linkDeliveryPayment(
+        req.params.paymentId,
+        String(req.body?.orderId ?? ""),
+      );
+      return res.status(200).json({ data });
+    } catch (err) {
+      return next(err);
+    }
+  },
+);
+
 app.get(
   "/api/admin/settings/payment/mercadopago/delivery-pos/payments",
   authenticateToken,

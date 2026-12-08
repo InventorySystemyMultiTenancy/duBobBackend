@@ -130,3 +130,37 @@ describe("conferência do caixa do delivery", () => {
     expect(calls).toEqual(["111"]);
   });
 });
+
+describe("pagamentos de mesmo valor", () => {
+  it("dois pagamentos e dois pedidos do mesmo valor: baixa nos dois", async () => {
+    const { OrderService } = await import("../src/services/OrderService.js");
+    const service = new OrderService(
+      {
+        findPendingDeliveryOrdersByAmount: async () => [
+          { id: "pedido-novo", createdAt: "2026-12-08T12:10:00Z" },
+          { id: "pedido-velho", createdAt: "2026-12-08T12:00:00Z" },
+        ],
+      },
+      {},
+      {},
+      {},
+      {},
+      {
+        listDeliveryPayments: async () => ({
+          payments: [
+            { id: "p2", status: "approved", amount: 9, date: "2026-12-08T12:30:00Z", order: null },
+            { id: "p1", status: "approved", amount: 9, date: "2026-12-08T12:20:00Z", order: null },
+          ],
+        }),
+      },
+    );
+    service.handlePaymentWebhook = async () => ({ orderId: null, ignored: true });
+    const ligados = [];
+    service.linkDeliveryPayment = async (pagamento, pedido) => ligados.push([pagamento, pedido]);
+    await service.reconcileDeliveryPayments();
+    expect(ligados).toEqual([
+      ["p1", "pedido-velho"],
+      ["p2", "pedido-novo"],
+    ]);
+  });
+});

@@ -501,7 +501,7 @@ export class OrderRepository {
   async findPendingDeliveryOrdersByAmount(amountCents) {
     const amountDecimal = (amountCents / 100).toFixed(2);
     return prisma.$queryRaw`
-      SELECT id, status::text AS status, "userId", total
+      SELECT id, status::text AS status, "userId", total, "createdAt"
       FROM "Order"
       WHERE "paymentStatus" = 'PENDENTE'
         -- Paga na entrega na maquininha: escolhido no site (PRESENCIAL) ou
@@ -756,7 +756,7 @@ export class OrderRepository {
     });
   }
 
-  async findAllActive() {
+  async findAllActive({ unpaidDelivered = false } = {}) {
     console.log("[findAllActive] start");
     let orders;
     try {
@@ -772,6 +772,14 @@ export class OrderRepository {
           o."createdAt", o."updatedAt", o."deliveredAt"
         FROM "Order" o
         WHERE o.status::text NOT IN ('ENTREGUE','CANCELADO')
+           -- Painel Delivery: entregue e ainda não pago fica até ser pago
+           OR (${unpaidDelivered}
+               AND o.status::text = 'ENTREGUE'
+               AND o."paymentStatus"::text NOT IN ('APROVADO', 'ESTORNADO')
+               AND o."externalSource" IS NULL
+               AND o."mesaId" IS NULL
+               AND o."comandaId" IS NULL
+               AND o."updatedAt" >= NOW() - INTERVAL '24 hours')
         ORDER BY o."createdAt" ASC
       `;
       console.log("[findAllActive] orders count=", orders.length);

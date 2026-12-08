@@ -127,7 +127,9 @@ export class OrderController {
 
   async listAll(req, res, next) {
     try {
-      const orders = await orderService.listActiveOrders(req.user);
+      const orders = await orderService.listActiveOrders(req.user, {
+        unpaidDelivered: req.query?.naoPagos === "1",
+      });
 
       return res.status(200).json({
         data: orders,

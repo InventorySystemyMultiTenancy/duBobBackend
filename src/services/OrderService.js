@@ -1324,6 +1324,7 @@ export class OrderService {
   // aviso do Mercado Pago (se o aviso não chegou ou falhou, a baixa sai aqui).
   async reconcileDeliveryPayments() {
     const result = await this.mercadoPagoPointService?.listDeliveryPayments?.(1);
+    const linkedNow = new Set();
     for (const payment of result?.payments ?? []) {
       if (payment.order || payment.status !== "approved") continue;
       const tries = RECONCILE_TRIES.get(payment.id) ?? 0;
@@ -1332,6 +1333,7 @@ export class OrderService {
       try {
         const done = await this.handlePaymentWebhook({ type: "payment", data: { id: payment.id } });
         if (done?.orderId && !done.ignored) {
+          linkedNow.add(String(payment.id));
           console.log(`[caixa delivery] Pagamento ${payment.id} -> pedido ${done.orderId}`);
           RECONCILE_TRIES.set(payment.id, RECONCILE_MAX_TRIES);
           DELIVERY_PAYMENT_NOTES.delete(String(payment.id));
@@ -1344,6 +1346,37 @@ export class OrderService {
       } catch (err) {
         DELIVERY_PAYMENT_NOTES.set(String(payment.id), `Erro: ${err.message}`);
         console.warn(`[caixa delivery] Pagamento ${payment.id}:`, err.message);
+      }
+    }
+      // Vários pagamentos do mesmo valor e o mesmo número de pedidos em aberto
+    // com esse valor: todos foram pagos, dá baixa em todos (mais antigo com
+    // mais antigo). Se os números não batem, fica para alguém confirmar.
+    const soltos = (result?.payments ?? []).filter(
+      (payment) =>
+        !payment.order &&
+        !linkedNow.has(String(payment.id)) &&
+        ["approved", "authorized"].includes(payment.status),
+    );
+    const porValor = new Map();
+    for (const payment of soltos) {
+      const cents = toCents(payment.amount);
+      porValor.set(cents, [...(porValor.get(cents) ?? []), payment]);
+    }
+    for (const [cents, pagamentos] of porValor) {
+      if (pagamentos.length < 2) continue;
+      const pedidos =
+        (await this.orderRepository.findPendingDeliveryOrdersByAmount?.(cents)) ?? [];
+      if (pedidos.length !== pagamentos.length) continue;
+      const porData = (a, b) => new Date(a) - new Date(b);
+      const pagOrdem = [...pagamentos].sort((a, b) => porData(a.date, b.date));
+      const pedOrdem = [...pedidos].sort((a, b) => porData(a.createdAt, b.createdAt));
+      for (let i = 0; i < pagOrdem.length; i += 1) {
+        try {
+          await this.linkDeliveryPayment(pagOrdem[i].id, pedOrdem[i].id);
+          console.log(`[caixa delivery] ${pagOrdem.length} pagamentos de mesmo valor: ${pagOrdem[i].id} -> ${pedOrdem[i].id}`);
+        } catch (err) {
+          console.warn(`[caixa delivery] Ligar ${pagOrdem[i].id}:`, err.message);
+        }
       }
     }
   }
@@ -1560,10 +1593,13 @@ export class OrderService {
     };
   }
 
-  async listActiveOrders(user) {
+  async listActiveOrders(user, { unpaidDelivered = false } = {}) {
     console.log("[listActiveOrders] start");
     try {
-      const orders = await this.orderRepository.findAllActive();
+      const orders = await this.orderRepository.findAllActive({
+        unpaidDelivered:
+          unpaidDelivered && ["PAINEL_DELIVERY", "ADMIN", "FUNCIONARIO"].includes(user?.role),
+      });
       console.log("[listActiveOrders] repository orders count=", orders.length);
 
       const filtered = orders.filter((o) => {
