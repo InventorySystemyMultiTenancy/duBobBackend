@@ -569,8 +569,24 @@ export class OrderService {
       por: user?.name || user?.email || null,
     };
     await this.orderRepository.mergeExternalPayload(orderId, { aceite });
+    // Aceito no painel já entra em preparo: a cozinha delivery não tem mais
+    // a etapa "Recebido"
+    let status = order.status;
+    if (order.status === "RECEBIDO") {
+      try {
+        await this.updateOrderStatus(orderId, "PREPARANDO");
+        status = "PREPARANDO";
+      } catch (err) {
+        console.warn(`[aceite] Pedido ${orderId} não foi para preparo:`, err.message);
+      }
+    }
     emitOrderAccepted({ orderId, userId: order.userId, aceito: true });
-    return { ...order, aceito: true, externalPayload: { ...(order.externalPayload ?? {}), aceite } };
+    return {
+      ...order,
+      status,
+      aceito: true,
+      externalPayload: { ...(order.externalPayload ?? {}), aceite },
+    };
   }
 
   async #refundPayment(order, refund) {
@@ -649,6 +665,13 @@ export class OrderService {
     }
     if (user?.role === "COZINHA_DELIVERY" && !delivery) {
       throw new AppError("Pedido da loja é da cozinha do salão.", 403);
+    }
+    // Painel Delivery: só despacha (motoboy pegou / cliente retirou)
+    if (user?.role === "PAINEL_DELIVERY") {
+      if (!delivery) throw new AppError("Pedido da loja não é do Painel Delivery.", 403);
+      if (!["SAIU_PARA_ENTREGA", "ENTREGUE"].includes(nextStatus)) {
+        throw new AppError("O preparo é com a cozinha delivery.", 403);
+      }
     }
     // Site e iFood só andam depois de aceitos no Painel Delivery
     if (delivery && order.status === "RECEBIDO" && !order.externalPayload?.aceite) {

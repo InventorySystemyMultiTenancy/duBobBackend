@@ -478,7 +478,7 @@ app.patch(
 app.patch(
   "/api/orders/:orderId/assign-motoboy",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA_DELIVERY"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA_DELIVERY", "PAINEL_DELIVERY"),
   (req, res, next) => orderController.assignMotoboy(req, res, next),
 );
 
@@ -506,7 +506,7 @@ app.patch(
 app.get(
   "/api/admin/motoboys",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA", "COZINHA_DELIVERY"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "COZINHA_DELIVERY", "PAINEL_DELIVERY"),
   async (_req, res, next) => {
     try {
       const motoboys = await prisma.$queryRaw`
@@ -533,6 +533,7 @@ app.patch(
     "ADMIN",
     "COZINHA",
     "COZINHA_DELIVERY",
+    "PAINEL_DELIVERY",
     "FUNCIONARIO",
     "ATENDENTE",
   ),
