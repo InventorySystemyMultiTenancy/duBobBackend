@@ -864,7 +864,7 @@ export class OrderService {
             paymentData.additional_info?.external_reference;
           // Ignora referências internas do MP (ex: "INSTORE-...") — não são nosso orderId
           const isInternalRef = rawRef && /^INSTORE-/i.test(String(rawRef));
-          orderId = orderId || (isInternalRef ? null : rawRef);
+          orderId = orderId || (isInternalRef ? null : await this.#ownOrderRef(rawRef));
           externalId = String(paymentData.id ?? rawPaymentId);
           console.log(
             "[webhook] Legacy payment status:",
@@ -1026,7 +1026,7 @@ export class OrderService {
           const paymentApi = new MPPayment(client);
           const paymentData = await paymentApi.get({ id: String(paymentId) });
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
-          orderId = orderId || paymentData.external_reference;
+          orderId = orderId || (await this.#ownOrderRef(paymentData.external_reference));
           externalId = String(paymentData.id ?? paymentId);
           console.log(
             "[webhook] Point payment status:",
@@ -1105,7 +1105,7 @@ export class OrderService {
             id: String(rawPaymentId),
           });
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
-          orderId = orderId || paymentData.external_reference;
+          orderId = orderId || (await this.#ownOrderRef(paymentData.external_reference));
           externalId = String(paymentData.id ?? rawPaymentId);
           if (!orderId && providerStatus === "approved") {
             deliveryMatch = await this.#matchDeliveryPayment(paymentData);
@@ -1211,6 +1211,14 @@ export class OrderService {
   // Pagamento feito direto na maquininha do caixa "Dubob Delivery": dá baixa
   // no pedido de delivery "pagar na entrega" com o mesmo valor. Só quando há
   // um único candidato (ou um único já saiu para entrega) para não errar.
+  // A referência do pagamento só vale se for um pedido nosso: a maquininha
+  // usada direto (caixa do delivery) manda uma referência própria
+  async #ownOrderRef(ref) {
+    if (!ref) return null;
+    const order = await this.orderRepository.findById?.(String(ref)).catch(() => null);
+    return order ? String(ref) : null;
+  }
+
   async #matchDeliveryPayment(paymentData) {
     try {
       const note = (texto) => DELIVERY_PAYMENT_NOTES.set(String(paymentData?.id), texto);
