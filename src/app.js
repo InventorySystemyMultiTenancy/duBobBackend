@@ -1,4 +1,5 @@
 import express from "express";
+import { DELIVERY_PAYMENT_NOTES } from "./services/OrderService.js";
 import cors from "cors";
 import helmet from "helmet";
 import rateLimit, { ipKeyGenerator } from "express-rate-limit";
@@ -1102,6 +1103,10 @@ app.get(
   async (req, res, next) => {
     try {
       const data = await mercadoPagoPointService.listDeliveryPayments(req.query.days);
+      // Motivo de cada pagamento que ficou sem pedido (da baixa automática)
+      for (const payment of data?.payments ?? []) {
+        if (!payment.order) payment.motivo = DELIVERY_PAYMENT_NOTES.get(String(payment.id)) ?? null;
+      }
       return res.status(200).json({ data });
     } catch (err) {
       return next(err);

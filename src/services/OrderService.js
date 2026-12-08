@@ -106,6 +106,8 @@ const isDeliveryOrder = (order) => orderNumberKind(order) === "DELIVERY";
 const MANUAL_PAYMENT_METHODS = ["PIX", "CREDITO", "DEBITO"];
 // Conferência dos pagamentos do caixa do delivery (tentativas por pagamento)
 const RECONCILE_TRIES = new Map();
+// Por que um pagamento do caixa do delivery ficou sem pedido (aparece na tela)
+export const DELIVERY_PAYMENT_NOTES = new Map();
 const RECONCILE_MAX_TRIES = 5;
 // Formas que já são cobradas na entrega (dinheiro, cartão na maquininha)
 const PAY_ON_DELIVERY_METHODS = ["DINHEIRO", "PRESENCIAL", "PAGAR_DEPOIS"];
@@ -1211,8 +1213,13 @@ export class OrderService {
   // um único candidato (ou um único já saiu para entrega) para não errar.
   async #matchDeliveryPayment(paymentData) {
     try {
+      const note = (texto) => DELIVERY_PAYMENT_NOTES.set(String(paymentData?.id), texto);
       const pos = await this.mercadoPagoPointService?.getDeliveryPos?.();
-      if (!pos || !paymentIsFromPos(paymentData, pos)) return null;
+      if (!pos) return null;
+      if (!paymentIsFromPos(paymentData, pos)) {
+        note("O pagamento não veio do caixa do delivery.");
+        return null;
+      }
       const amount = paymentData?.transaction_amount;
       if (amount == null) return null;
 
@@ -1224,6 +1231,11 @@ export class OrderService {
         if (outForDelivery.length === 1) chosen = outForDelivery[0];
       }
       if (!chosen) {
+        note(
+          candidates.length === 0
+            ? "Nenhum pedido de entrega aceito, não pago, com esse valor nas últimas 24 h."
+            : `${candidates.length} pedidos com esse valor: dê baixa manual no certo.`,
+        );
         console.warn(
           `[webhook] Maquininha do delivery: R$ ${amount} com ${candidates.length} pedido(s) pendente(s) desse valor — sem baixa automática.`,
         );
@@ -1254,11 +1266,18 @@ export class OrderService {
       RECONCILE_TRIES.set(payment.id, tries + 1);
       try {
         const done = await this.handlePaymentWebhook({ type: "payment", data: { id: payment.id } });
-        if (done?.orderId) {
+        if (done?.orderId && !done.ignored) {
           console.log(`[caixa delivery] Pagamento ${payment.id} -> pedido ${done.orderId}`);
           RECONCILE_TRIES.set(payment.id, RECONCILE_MAX_TRIES);
+          DELIVERY_PAYMENT_NOTES.delete(String(payment.id));
+        } else if (!DELIVERY_PAYMENT_NOTES.has(String(payment.id))) {
+          DELIVERY_PAYMENT_NOTES.set(
+            String(payment.id),
+            done?.reason || (done?.orderId ? `Pedido ${done.orderId} não aceitou a baixa.` : "Pagamento sem pedido identificado."),
+          );
         }
       } catch (err) {
+        DELIVERY_PAYMENT_NOTES.set(String(payment.id), `Erro: ${err.message}`);
         console.warn(`[caixa delivery] Pagamento ${payment.id}:`, err.message);
       }
     }
