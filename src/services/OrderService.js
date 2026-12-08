@@ -84,6 +84,7 @@ function tvView(o) {
     paymentMethod: o.paymentMethod,
     paymentStatus: o.paymentStatus,
     externalSource: o.externalSource,
+    externalDisplayId: o.externalDisplayId ?? null,
     externalPayload: o.externalPayload?.aceite ? { aceite: true } : null,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,

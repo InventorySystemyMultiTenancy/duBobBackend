@@ -10,7 +10,6 @@ import {
   emitOrderUpdated,
 } from "../realtime/socketServer.js";
 import { IfoodClient } from "./IfoodClient.js";
-import { ensureOrderNumberReady, nextOrderNumber } from "../lib/orderNumber.js";
 
 // Pedidos do iFood entram no duBob como pedidos normais (cozinha, caixa,
 // histórico). A cada 30s consultamos os eventos do iFood — o polling também é
@@ -644,14 +643,11 @@ export class IfoodService {
       agendadoPara: getScheduledStart(ifoodOrder),
     };
 
-    // Número curto da faixa do delivery (200 a 299), igual aos pedidos do site
-    const numberReady = await ensureOrderNumberReady();
-
+    // Pedido do iFood usa o número do iFood (externalDisplayId): não gasta
+    // número da faixa do delivery (200 a 299)
     const order = await prisma.$transaction(async (tx) => {
-      const number = numberReady ? await nextOrderNumber(tx, "DELIVERY") : null;
       const created = await tx.order.create({
         data: {
-          ...(number != null ? { number } : {}),
           userId: IFOOD_USER_ID,
           status: "RECEBIDO",
           total: new Prisma.Decimal(money(total)),
@@ -698,7 +694,7 @@ export class IfoodService {
       mesaId: null,
       comandaId: null,
       status: "RECEBIDO",
-      number: order.number ?? null,
+      number: ifoodOrder.displayId ?? null,
       total: Number(order.total ?? 0),
       source: IFOOD_SOURCE,
       kind: "DELIVERY",
