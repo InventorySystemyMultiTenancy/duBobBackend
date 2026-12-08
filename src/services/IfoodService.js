@@ -8,6 +8,7 @@ import {
   emitOrderCreated,
   emitOrderStatusUpdated,
   emitOrderUpdated,
+  emitOrderAccepted,
 } from "../realtime/socketServer.js";
 import { IfoodClient } from "./IfoodClient.js";
 
@@ -423,7 +424,16 @@ export class IfoodService {
     if (!local) return;
 
     if (code === "CFM" || fullCode === "CONFIRMED") {
-      if (!local.externalPayload?.confirmado) await this.#updateMeta(local, { confirmado: true });
+      // Confirmado no iFood (pelo painel ou direto no app do iFood): conta
+      // como aceito no Painel Delivery e já entra em preparo
+      const patch = {};
+      if (!local.externalPayload?.confirmado) patch.confirmado = true;
+      if (!local.externalPayload?.aceite) {
+        patch.aceite = { em: new Date().toISOString(), por: "iFood" };
+      }
+      if (Object.keys(patch).length) await this.#updateMeta(local, patch);
+      if (local.status === "RECEBIDO") await this.#setStatus(local, "PREPARANDO");
+      if (patch.aceite) emitOrderAccepted({ orderId: local.id, userId: local.userId, aceito: true });
       return;
     }
 

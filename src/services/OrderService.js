@@ -679,7 +679,12 @@ export class OrderService {
       }
     }
     // Site e iFood só andam depois de aceitos no Painel Delivery
-    if (delivery && order.status === "RECEBIDO" && !order.externalPayload?.aceite) {
+    if (
+      delivery &&
+      order.status === "RECEBIDO" &&
+      !order.externalPayload?.aceite &&
+      !order.externalPayload?.confirmado // confirmado no iFood
+    ) {
       throw new AppError("Aceite o pedido no Painel Delivery primeiro.", 409);
     }
     // Entrega do nosso motoboy termina com o código do cliente
