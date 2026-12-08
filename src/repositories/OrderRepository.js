@@ -504,7 +504,11 @@ export class OrderRepository {
       SELECT id, status::text AS status, "userId", total
       FROM "Order"
       WHERE "paymentStatus" = 'PENDENTE'
-        AND "paymentMethod" = 'PRESENCIAL'
+        -- Paga na entrega: maquininha (PRESENCIAL), aceito no painel como
+        -- "paga na entrega" (PAGAR_DEPOIS) ou dinheiro que virou cartão/Pix
+        AND "paymentMethod"::text IN ('PRESENCIAL', 'PAGAR_DEPOIS', 'DINHEIRO')
+        -- Só pedido aceito no Painel Delivery (Pix abandonado não entra)
+        AND "externalPayload"->'aceite' IS NOT NULL
         AND "isPickup" = false
         AND "mesaId" IS NULL
         AND "comandaId" IS NULL
