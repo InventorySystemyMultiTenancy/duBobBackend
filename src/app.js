@@ -1027,6 +1027,18 @@ app.post(
   (req, res, next) => paymentController.cancelTotemTerminalPayment(req, res, next),
 );
 
+// Pedidos que o totem fez sem internet: ele manda sozinho quando a conexão
+// volta (sem login; o servidor recalcula os preços pelos produtos).
+const offlineOrderLimiter = rateLimit({
+  windowMs: 60 * 1000,
+  max: 60,
+  standardHeaders: true,
+  legacyHeaders: false,
+});
+app.post("/api/totem/offline-orders", offlineOrderLimiter, (req, res, next) =>
+  orderController.createOfflineTotemOrder(req, res, next),
+);
+
 app.get("/api/totens/slug/:slug", (req, res, next) =>
   totemController.getPublic(req, res, next),
 );

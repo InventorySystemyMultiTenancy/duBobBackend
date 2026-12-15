@@ -4,8 +4,12 @@ import {
   PaymentRefund as MPPaymentRefund,
 } from "mercadopago";
 import { Prisma } from "@prisma/client";
+import bcrypt from "bcryptjs";
+import crypto from "crypto";
 import { AppError } from "../errors/AppError.js";
 import { prisma } from "../lib/prisma.js";
+import { UserRepository } from "../repositories/UserRepository.js";
+import { OFFLINE_TOTEM_PAYMENT_METHOD } from "../validators/orderSchemas.js";
 import {
   PromotionRepository,
   findPromoPrice,
@@ -85,7 +89,15 @@ function tvView(o) {
     paymentStatus: o.paymentStatus,
     externalSource: o.externalSource,
     externalDisplayId: o.externalDisplayId ?? null,
-    externalPayload: o.externalPayload?.aceite ? { aceite: true } : null,
+    externalPayload:
+      o.externalPayload?.aceite || o.externalPayload?.offline
+        ? {
+            ...(o.externalPayload.aceite ? { aceite: true } : {}),
+            ...(o.externalPayload.offline
+              ? { offline: { number: o.externalPayload.offline.number } }
+              : {}),
+          }
+        : null,
     createdAt: o.createdAt,
     updatedAt: o.updatedAt,
     user: o.user && { id: o.user.id, name: o.user.name },
@@ -104,6 +116,8 @@ const isDeliveryOrder = (order) => orderNumberKind(order) === "DELIVERY";
 // Formas que a equipe marca à mão (caixa, painel delivery, motoboy)
 // Delivery não aceita dinheiro: Pix ou cartão na maquininha
 const MANUAL_PAYMENT_METHODS = ["PIX", "CREDITO", "DEBITO"];
+// Pedido sem internet que chega depois disso não vai mais para a cozinha.
+const OFFLINE_KITCHEN_WINDOW_MS = 15 * 60 * 1000;
 // Conferência dos pagamentos do caixa do delivery (tentativas por pagamento)
 const RECONCILE_TRIES = new Map();
 // Por que um pagamento do caixa do delivery ficou sem pedido (aparece na tela)
@@ -1780,6 +1794,8 @@ export class OrderService {
       DEBITO: "Débito",
       PIX: "Pix",
       DINHEIRO: "Dinheiro",
+      MAQUININHA_TOTEM: "Maquininha do totem",
+      CAIXA_SEM_INTERNET: "Caixa (totem sem internet)",
       mercado_pago: "Mercado Pago",
       nao_informado: "Não informado",
     };
@@ -2160,6 +2176,85 @@ export class OrderService {
 
   // Pedido do balcão: retirada no local, nome do cliente nas notas e pago na
   // hora (entra direto na cozinha). Quem lança fica como dono do pedido.
+  // Pedido que o totem fez sem internet: o cliente já pagou no caixa com o
+  // papel impresso. Chegou em até 15 min: vai para a cozinha (Preparando).
+  // Mais tarde: vai direto para o histórico como entregue.
+  async createOfflineTotemOrder({ offlineId, totemSlug, number, createdAt, customerName, items }) {
+    const existing = await prisma.$queryRaw`
+      SELECT id, status::text AS status FROM "Order"
+      WHERE "externalPayload"->'offline'->>'id' = ${offlineId}
+      LIMIT 1
+    `;
+    if (existing[0]) {
+      return { id: existing[0].id, status: existing[0].status, duplicate: true };
+    }
+
+    const now = Date.now();
+    let madeAt = new Date(createdAt).getTime();
+    // Relógio do totem adiantado ou data inválida: usa a hora de agora.
+    if (!Number.isFinite(madeAt) || madeAt > now) madeAt = now;
+    const late = now - madeAt > OFFLINE_KITCHEN_WINDOW_MS;
+    const status = late ? "ENTREGUE" : "PREPARANDO";
+    const madeAtDate = new Date(madeAt);
+
+    const user = await new UserRepository().create({
+      name: String(customerName ?? "").trim(),
+      email: null,
+      phone: null,
+      cpf: null,
+      address: null,
+      passwordHash: await bcrypt.hash(crypto.randomUUID(), 10),
+      role: "CLIENTE",
+    });
+
+    const totemNumber = totemSlug.replace(/^totem/i, "");
+    const order = await this.createOrder({
+      userId: user.id,
+      deliveryAddress: "Totem - retirada no local",
+      isPickup: true,
+      notes: `Pedido feito no Totem ${totemNumber} | Sem internet: senha ${number}`,
+      paymentMethod: OFFLINE_TOTEM_PAYMENT_METHOD,
+      deliveryFee: 0,
+      items,
+    });
+
+    const offline = {
+      id: offlineId,
+      number,
+      totem: totemSlug.toLowerCase(),
+      createdAt: madeAtDate.toISOString(),
+      syncedAt: new Date(now).toISOString(),
+      late,
+    };
+    await prisma.$executeRaw`
+      UPDATE "Order"
+      SET status = ${status}::"OrderStatus",
+          "paymentStatus" = 'APROVADO'::"PaymentStatus",
+          "createdAt" = ${madeAtDate},
+          "deliveredAt" = ${late ? madeAtDate : null},
+          "externalPayload" = COALESCE("externalPayload", '{}'::jsonb)
+            || jsonb_build_object('offline', ${JSON.stringify(offline)}::jsonb),
+          "updatedAt" = NOW()
+      WHERE id = ${order.id}
+    `;
+    await prisma.$executeRaw`
+      UPDATE "Payment" SET status = 'APROVADO'::"PaymentStatus", "updatedAt" = NOW()
+      WHERE "orderId" = ${order.id}
+    `;
+
+    emitPaymentUpdated({ orderId: order.id, userId: user.id, paymentStatus: "APROVADO" });
+    emitOrderStatusUpdated({
+      orderId: order.id,
+      userId: user.id,
+      previousStatus: "RECEBIDO",
+      status,
+      isPickup: true,
+      mesaId: null,
+    });
+
+    return { id: order.id, number: order.number ?? null, status, late, duplicate: false };
+  }
+
   async createCounterOrder({ staff, customerName, paymentMethod, items }) {
     const order = await this.createOrder({
       userId: staff.id,

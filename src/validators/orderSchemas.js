@@ -54,6 +54,19 @@ export const createCounterOrderSchema = z.object({
   items: z.array(itemSchema).min(1).max(30),
 });
 
+// Pedido que o totem fez sem internet (impresso e pago no caixa). O totem
+// guarda e manda quando a conexão volta; offlineId evita gravar duas vezes.
+export const OFFLINE_TOTEM_PAYMENT_METHOD = "CAIXA_SEM_INTERNET";
+
+export const offlineTotemOrderSchema = z.object({
+  offlineId: z.string().trim().regex(/^[\w-]{8,64}$/, "Id inválido."),
+  totemSlug: z.string().trim().regex(/^totem\d+$/i, "Totem inválido."),
+  number: z.string().trim().min(1).max(12),
+  createdAt: z.string().trim().min(10).max(40),
+  customerName: z.string().trim().max(80).optional().default(""),
+  items: z.array(itemSchema).min(1).max(30),
+});
+
 export const deliveryFreightSchema = z.object({
   cep: z.string().regex(/^\d{5}-?\d{3}$/, "CEP inválido"),
   numero: z.string().min(1).max(20),

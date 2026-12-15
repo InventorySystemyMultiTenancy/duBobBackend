@@ -7,6 +7,7 @@ import { STORE_LAT, STORE_LON } from "../services/DeliveryService.js";
 import {
   createCounterOrderSchema,
   createOrderSchema,
+  offlineTotemOrderSchema,
   paymentWebhookSchema,
   updateOrderStatusSchema,
 } from "../validators/orderSchemas.js";
@@ -33,6 +34,20 @@ export class OrderController {
         route: "POST /api/orders/balcao",
         userId: req.user?.id,
         role: req.user?.role,
+      });
+    }
+  }
+
+  // Público: o totem manda sem login os pedidos que fez sem internet.
+  async createOfflineTotemOrder(req, res, next) {
+    try {
+      const payload = offlineTotemOrderSchema.parse(req.body);
+      const result = await orderService.createOfflineTotemOrder(payload);
+      return res.status(result.duplicate ? 200 : 201).json({ data: result });
+    } catch (error) {
+      return this.#handleError(error, next, {
+        route: "POST /api/totem/offline-orders",
+        offlineId: req.body?.offlineId,
       });
     }
   }

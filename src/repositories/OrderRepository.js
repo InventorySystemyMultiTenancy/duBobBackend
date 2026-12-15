@@ -1032,6 +1032,9 @@ export class OrderRepository {
               o."isPickup", o."number", o."assignedMotoboyId", o."deliveryCode",
               o."terminalIntentId",
               o."createdAt", o."updatedAt", o."deliveredAt",
+              CASE WHEN o."externalPayload" ? 'offline'
+                   THEN jsonb_build_object('offline', o."externalPayload"->'offline')
+              END AS "externalPayload",
               u.name AS "userName",
               mesa.id AS "mesaTableId", mesa.name AS "mesaName", mesa.number AS "mesaNumber",
               motoboy.name AS "motoboyName"
