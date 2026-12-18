@@ -10,6 +10,7 @@ const STAFF_ROLES = new Set([
   "COZINHA",
   "COZINHA_DELIVERY",
   "PAINEL_DELIVERY",
+  "CAIXA",
 ]);
 
 function getAllowedOrigins() {

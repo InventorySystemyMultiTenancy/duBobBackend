@@ -14,6 +14,7 @@ const STAFF_ROLES = new Set([
   "PAINEL_DELIVERY",
   "MOTOBOY",
   "TV",
+  "CAIXA",
 ]);
 
 export class AuthService {

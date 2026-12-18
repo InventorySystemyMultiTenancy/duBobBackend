@@ -17,6 +17,7 @@ const STAFF_ROLES = new Set([
   "PAINEL_DELIVERY",
   "MOTOBOY",
   "TV",
+  "CAIXA",
 ]);
 const STAFF_CHECK_MS = 60 * 1000;
 const staffChecks = new Map(); // id -> { role, em }
@@ -106,6 +107,7 @@ export const enforceOrderOwnership = async (req, _res, next) => {
       req.user.role === "PAINEL_DELIVERY" ||
       req.user.role === "FUNCIONARIO" ||
       req.user.role === "ATENDENTE" ||
+      req.user.role === "CAIXA" ||
       req.user.role === "MOTOBOY"
     ) {
       return next();

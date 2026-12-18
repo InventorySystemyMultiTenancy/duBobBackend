@@ -2297,7 +2297,7 @@ export class OrderService {
           403,
         );
       }
-    } else if (["ADMIN", "FUNCIONARIO", "ATENDENTE"].includes(user?.role)) {
+    } else if (["ADMIN", "FUNCIONARIO", "ATENDENTE", "CAIXA"].includes(user?.role)) {
       if (order.status === "CANCELADO") {
         throw new AppError("Pedido cancelado não pode ser pago.", 409);
       }

@@ -24,6 +24,7 @@ export const registerSchema = z.object({
       "PAINEL_DELIVERY",
       "MOTOBOY",
       "TV",
+      "CAIXA",
       "CLIENTE",
     ])
     .optional(),

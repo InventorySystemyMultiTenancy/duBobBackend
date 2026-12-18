@@ -332,7 +332,7 @@ app.get(
 app.get(
   "/api/orders/pending-payments",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "CAIXA"),
   (req, res, next) => orderController.pendingPayments(req, res, next),
 );
 
@@ -441,7 +441,7 @@ app.post(
 app.post(
   "/api/orders/balcao",
   authenticateToken,
-  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE"),
+  authorizeRoles("ADMIN", "FUNCIONARIO", "ATENDENTE", "CAIXA"),
   (req, res, next) => orderController.createCounterOrder(req, res, next),
 );
 
@@ -501,7 +501,7 @@ app.post(
 app.patch(
   "/api/orders/:orderId/mark-paid",
   authenticateToken,
-  authorizeRoles("MOTOBOY", "ADMIN", "FUNCIONARIO", "ATENDENTE"),
+  authorizeRoles("MOTOBOY", "ADMIN", "FUNCIONARIO", "ATENDENTE", "CAIXA"),
   (req, res, next) => orderController.markPaid(req, res, next),
 );
 

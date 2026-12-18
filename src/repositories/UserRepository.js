@@ -18,7 +18,7 @@ const mapRow = (row) => ({
 });
 
 // Perfis criados depois do banco: garante o valor no enum antes de usar
-const LATE_ROLES = ["TV", "PAINEL_DELIVERY"];
+const LATE_ROLES = ["TV", "PAINEL_DELIVERY", "CAIXA"];
 
 async function ensureRoleValue(role) {
   if (!LATE_ROLES.includes(role)) return;
@@ -95,6 +95,7 @@ export class UserRepository {
       "PAINEL_DELIVERY",
       "MOTOBOY",
       "TV",
+      "CAIXA",
       "CLIENTE",
     ];
     const resolvedRole = VALID_ROLES.includes(role) ? role : "CLIENTE";
