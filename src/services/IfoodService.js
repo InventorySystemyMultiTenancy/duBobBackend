@@ -9,6 +9,7 @@ import {
   emitOrderStatusUpdated,
   emitOrderUpdated,
   emitOrderAccepted,
+  emitPaymentUpdated,
 } from "../realtime/socketServer.js";
 import { IfoodClient } from "./IfoodClient.js";
 
@@ -472,13 +473,23 @@ export class IfoodService {
       if (!["ENTREGUE", "CANCELADO"].includes(local.status)) {
         await this.#setStatus(local, "ENTREGUE");
       }
+      // Pagar na entrega: o iFood nunca avisa que foi pago. Pedido concluído
+      // no iFood conta como pago (dá baixa sozinho no painel).
+      if (local.status !== "CANCELADO" && local.paymentStatus === "PENDENTE") {
+        await this.orderRepository.updatePaymentStatus(local.id, "APROVADO");
+        emitPaymentUpdated({
+          orderId: local.id,
+          userId: local.userId,
+          paymentStatus: "APROVADO",
+        });
+      }
     }
   }
 
   async #findLocalOrder(externalId) {
     const rows = await prisma.$queryRaw`
-      SELECT id, "userId", status::text AS status, "externalId", "externalDisplayId",
-             "externalPayload"
+      SELECT id, "userId", status::text AS status, "paymentStatus"::text AS "paymentStatus",
+             "externalId", "externalDisplayId", "externalPayload"
       FROM "Order"
       WHERE "externalSource" = ${IFOOD_SOURCE} AND "externalId" = ${externalId}
       LIMIT 1
@@ -506,8 +517,8 @@ export class IfoodService {
 
   async #findLocalById(orderId) {
     const rows = await prisma.$queryRaw`
-      SELECT id, "userId", status::text AS status, "externalId", "externalDisplayId",
-             "externalPayload"
+      SELECT id, "userId", status::text AS status, "paymentStatus"::text AS "paymentStatus",
+             "externalId", "externalDisplayId", "externalPayload"
       FROM "Order"
       WHERE id = ${orderId} AND "externalSource" = ${IFOOD_SOURCE}
       LIMIT 1
