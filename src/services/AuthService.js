@@ -70,17 +70,29 @@ export class AuthService {
 
     if (email) {
       const existingByEmail = await this.userRepository.findByEmail(email);
-      if (existingByEmail) throw new AppError("Email já cadastrado.", 409);
+      if (existingByEmail)
+        throw new AppError(
+          "Este e-mail já tem uma conta. Use \"Entrar\" ou cadastre outro e-mail.",
+          409,
+        );
     }
 
     if (phone) {
       const existingByPhone = await this.userRepository.findByPhone(phone);
-      if (existingByPhone) throw new AppError("Telefone já cadastrado.", 409);
+      if (existingByPhone)
+        throw new AppError(
+          "Este telefone já tem uma conta. Use \"Entrar\" ou cadastre outro telefone.",
+          409,
+        );
     }
 
     if (normalizedCpf) {
       const existingByCpf = await this.userRepository.findByCpf(normalizedCpf);
-      if (existingByCpf) throw new AppError("CPF já cadastrado.", 409);
+      if (existingByCpf)
+        throw new AppError(
+          "Este CPF já tem uma conta. Use \"Entrar\" com seu CPF e senha.",
+          409,
+        );
     }
 
     const requestedRole = role || "CLIENTE";

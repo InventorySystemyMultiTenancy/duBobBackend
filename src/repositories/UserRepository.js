@@ -1,5 +1,6 @@
 import { prisma } from "../lib/prisma.js";
 import { randomUUID } from "crypto";
+import { AppError } from "../errors/AppError.js";
 
 // Raw SQL workaround: Prisma Client on Render may be stale (generated before
 // phone/cpf/address columns were added). We use $queryRaw/$executeRaw for
@@ -37,6 +38,22 @@ async function ensureRoleValue(role) {
   `);
 }
 
+// Banco recusou por valor repetido (cadastro duplo, dois cliques...):
+// devolve uma mensagem que a pessoa entende.
+function toDuplicateError(error) {
+  const text = `${error?.code ?? ""} ${error?.message ?? ""} ${JSON.stringify(error?.meta ?? {})}`;
+  const isDuplicate =
+    error?.code === "P2002" || /23505|unique constraint/i.test(text);
+  if (!isDuplicate) return null;
+  if (/email/i.test(text))
+    return new AppError("Este e-mail já tem uma conta. Use \"Entrar\" ou cadastre outro e-mail.", 409);
+  if (/phone/i.test(text))
+    return new AppError("Este telefone já tem uma conta. Use \"Entrar\" ou cadastre outro telefone.", 409);
+  if (/cpf/i.test(text))
+    return new AppError("Este CPF já tem uma conta. Use \"Entrar\" com seu CPF e senha.", 409);
+  return new AppError("Já existe uma conta com esses dados. Use \"Entrar\".", 409);
+}
+
 export class UserRepository {
   async findByEmail(email) {
     const rows = await prisma.$queryRaw`
@@ -46,8 +63,14 @@ export class UserRepository {
   }
 
   async findByPhone(phone) {
+    // Compara só os números: "(11) 99999-9999" e "11999999999" são o mesmo telefone.
+    const digits = String(phone || "").replace(/\D/g, "");
     const rows = await prisma.$queryRaw`
-      SELECT * FROM "User" WHERE "phone" = ${phone} LIMIT 1
+      SELECT * FROM "User"
+      WHERE "phone" = ${phone}
+        OR (${digits.length >= 10}
+          AND regexp_replace(COALESCE("phone", ''), '[^0-9]', '', 'g') = ${digits})
+      LIMIT 1
     `;
     return rows[0] ? mapRow(rows[0]) : null;
   }
@@ -103,26 +126,35 @@ export class UserRepository {
 
     await ensureRoleValue(resolvedRole);
 
-    // Step 1: insert with CLIENTE role via ORM (always valid in stale client)
-    await prisma.user.create({
-      data: {
-        id,
-        name,
-        email: email ?? undefined,
-        passwordHash,
-        role: "CLIENTE",
-      },
-    });
+    // Os dois passos ficam numa transação: se o segundo falhar, o primeiro é
+    // desfeito. Antes sobrava uma conta "pela metade" (só com e-mail), que
+    // depois impedia a pessoa de se cadastrar de novo.
+    try {
+      await prisma.$transaction(async (tx) => {
+        // Step 1: insert with CLIENTE role via ORM (always valid in stale client)
+        await tx.user.create({
+          data: {
+            id,
+            name,
+            email: email ?? undefined,
+            passwordHash,
+            role: "CLIENTE",
+          },
+        });
 
-    // Step 2: patch phone/cpf/address/role via raw SQL (bypasses stale enum)
-    await prisma.$executeRawUnsafe(
-      `UPDATE "User" SET "phone"=$1,"cpf"=$2,"address"=$3,"role"=$4::"Role","updatedAt"=NOW() WHERE "id"=$5`,
-      phone ?? null,
-      cpf ?? null,
-      address ?? null,
-      resolvedRole,
-      id,
-    );
+        // Step 2: patch phone/cpf/address/role via raw SQL (bypasses stale enum)
+        await tx.$executeRawUnsafe(
+          `UPDATE "User" SET "phone"=$1,"cpf"=$2,"address"=$3,"role"=$4::"Role","updatedAt"=NOW() WHERE "id"=$5`,
+          phone ?? null,
+          cpf ?? null,
+          address ?? null,
+          resolvedRole,
+          id,
+        );
+      });
+    } catch (error) {
+      throw toDuplicateError(error) ?? error;
+    }
 
     return this.findById(id);
   }

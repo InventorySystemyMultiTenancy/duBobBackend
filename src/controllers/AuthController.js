@@ -83,7 +83,9 @@ export class AuthController {
 
   #handleError(error, next) {
     if (error instanceof ZodError) {
-      return next(new AppError("Payload inválido.", 422, error.flatten()));
+      // Mostra o motivo real (ex: "CPF inválido...") em vez de "Payload inválido".
+      const firstMessage = error.issues[0]?.message || "Dados inválidos.";
+      return next(new AppError(firstMessage, 422, error.flatten()));
     }
 
     return next(error);
