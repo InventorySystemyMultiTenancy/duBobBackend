@@ -22,7 +22,7 @@ vi.mock("../src/realtime/socketServer.js", () => ({
 import { OrderService } from "../src/services/OrderService.js";
 import { DeliveryService } from "../src/services/DeliveryService.js";
 
-const estimate = vi.spyOn(DeliveryService.prototype, "estimateTravel");
+const geocode = vi.spyOn(DeliveryService.prototype, "geocodeAddressBestEffort");
 
 const pedido = (extra) => ({
   userId: "u1",
@@ -30,44 +30,47 @@ const pedido = (extra) => ({
   ...extra,
 });
 const criado = () => tx.order.create.mock.calls[0][0].data;
+const ENDERECO = "Rua Paraná, 100, Cornélio Procópio";
 
-describe("frete recalculado no servidor", () => {
+describe("frete fixo da entrega (só Cornélio Procópio)", () => {
   beforeEach(() => {
     tx.order.create.mockClear();
-    estimate.mockReset();
+    geocode.mockReset();
   });
 
-  it("cobra R$ 8 até 8 km, ignorando o valor mandado pelo site", async () => {
-    estimate.mockResolvedValue({ distanciaKm: 7.9, tempoEstimado: 12 });
+  it("cobra R$ 8 sempre, ignorando o valor mandado pelo site", async () => {
+    geocode.mockResolvedValue({ lat: -23.17, lon: -50.64 });
     await new OrderService({}, {}, {}).createOrder(
-      pedido({ deliveryFee: 0, deliveryLat: -23.17, deliveryLon: -50.64 }),
+      pedido({ deliveryFee: 0, deliveryAddress: ENDERECO }),
     );
     expect(Number(criado().deliveryFee)).toBe(8);
     // Itens (13) + frete (8): é esse total que vai para a cobrança online
     expect(Number(criado().total)).toBe(21);
     expect(Number(criado().payment.create.amount)).toBe(21);
+    expect(criado().deliveryLat).toBe(-23.17);
   });
 
-  it("recusa entrega acima de 8 km", async () => {
-    estimate.mockResolvedValue({ distanciaKm: 12.2, tempoEstimado: 15 });
+  it("não recusa o pedido quando o endereço não é achado no mapa", async () => {
+    geocode.mockResolvedValue(null);
+    await new OrderService({}, {}, {}).createOrder(
+      pedido({ deliveryAddress: ENDERECO }),
+    );
+    expect(Number(criado().deliveryFee)).toBe(8);
+    expect(criado().deliveryLat).toBeUndefined();
+  });
+
+  it("recusa entrega sem endereço", async () => {
     await expect(
-      new OrderService({}, {}, {}).createOrder(
-        pedido({ deliveryFee: 8, deliveryLat: -23.2, deliveryLon: -50.72 }),
-      ),
-    ).rejects.toThrow(/Não entregamos/);
+      new OrderService({}, {}, {}).createOrder(pedido({ deliveryAddress: "  " })),
+    ).rejects.toThrow(/rua e o número/);
     expect(tx.order.create).not.toHaveBeenCalled();
   });
 
-  it("recusa entrega sem as coordenadas do endereço", async () => {
-    await expect(
-      new OrderService({}, {}, {}).createOrder(pedido({ deliveryFee: 8 })),
-    ).rejects.toThrow(/Calcule o frete/);
-  });
-
-  it("retirada no local não paga frete", async () => {
-    await new OrderService({}, {}, {}).createOrder(pedido({ isPickup: true, deliveryFee: 8 }));
+  it("retirada não paga frete", async () => {
+    await new OrderService({}, {}, {}).createOrder(
+      pedido({ isPickup: true, deliveryFee: 8, deliveryAddress: "Retirada no local" }),
+    );
     expect(Number(criado().deliveryFee)).toBe(0);
-    expect(Number(criado().total)).toBe(13);
-    expect(estimate).not.toHaveBeenCalled();
+    expect(geocode).not.toHaveBeenCalled();
   });
 });

@@ -291,18 +291,24 @@ export class OrderService {
     });
     const numberReady = await ensureOrderNumberReady();
 
-    // Entrega: o frete é sempre recalculado aqui (o valor do site é ignorado)
-    // e endereço fora do raio é recusado. Retirada, mesa e comanda não pagam frete.
+    // Entrega: só em Cornélio Procópio, com frete fixo definido aqui (o valor
+    // do site é ignorado). Retirada, mesa e comanda não pagam frete.
     if (paymentMethod === "PAGAR_DEPOIS" && !mesaId && !comandaId) {
       throw new AppError("Forma de pagamento inválida.", 422);
     }
 
     const isDelivery = Boolean(userId) && !mesaId && !comandaId && !isPickup;
     if (isDelivery) {
-      ({ valorFreteNumerico: deliveryFee } = await deliveryService.quoteDelivery(
-        deliveryLat,
-        deliveryLon,
-      ));
+      if (!String(deliveryAddress ?? "").trim()) {
+        throw new AppError("Informe a rua e o número para a entrega.", 422);
+      }
+      deliveryFee = deliveryService.fixedDeliveryFee();
+      // Coordenadas só ajudam o mapa do motoboy; sem elas o pedido segue igual.
+      if (deliveryLat == null || deliveryLon == null) {
+        const coords = await deliveryService.geocodeAddressBestEffort(deliveryAddress);
+        deliveryLat = coords?.lat;
+        deliveryLon = coords?.lon;
+      }
     } else if (deliveryFee != null) {
       deliveryFee = 0;
     }

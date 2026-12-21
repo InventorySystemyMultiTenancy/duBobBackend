@@ -246,6 +246,30 @@ export class DeliveryService {
   }
 
   /**
+   * Frete fixo da entrega (só entregamos em Cornélio Procópio).
+   */
+  fixedDeliveryFee() {
+    return FRETE_FIXO;
+  }
+
+  /**
+   * Tenta achar as coordenadas do endereço (para o mapa e o tempo do motoboy).
+   * Nunca trava nem recusa o pedido: se demorar ou não achar, devolve null.
+   * @returns {Promise<{ lat: number, lon: number } | null>}
+   */
+  async geocodeAddressBestEffort(endereco, timeoutMs = 4000) {
+    const texto = String(endereco || "").trim();
+    if (!texto) return null;
+    const busca = (async () => {
+      let local = await geocodificarGoogle(`${texto}, PR, Brasil`).catch(() => undefined);
+      if (local === undefined) local = await geocodificarOsm(`${texto}, PR, Brasil`);
+      return local ? { lat: local.lat, lon: local.lon } : null;
+    })().catch(() => null);
+    const limite = new Promise((resolve) => setTimeout(() => resolve(null), timeoutMs));
+    return Promise.race([busca, limite]);
+  }
+
+  /**
    * Frete de um pedido de entrega, recalculado no servidor a partir das
    * coordenadas do endereço (não confia no valor mandado pelo site).
    * Lança 422 se o endereço estiver fora do raio de entrega.
