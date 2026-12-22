@@ -26,13 +26,11 @@ import {
 } from "./MercadoPagoPointService.js";
 
 // Forma de pagamento gravada no pedido quando a maquininha do delivery cobra.
-const MP_PAYMENT_TYPE_METHOD = {
-  credit_card: "CREDITO",
-  debit_card: "DEBITO",
-  prepaid_card: "DEBITO",
-  bank_transfer: "PIX",
-  account_money: "PIX",
-};
+import {
+  MP_PAYMENT_TYPE_METHOD,
+  mpOrderPaymentType,
+  mpPaymentType,
+} from "../lib/terminalPaymentType.js";
 import {
   EXTERNAL_MOTOBOY_ID,
   isExternalMotoboy,
@@ -807,6 +805,7 @@ export class OrderService {
     let statusFromPayload = false;
     let externalId = "";
     let deliveryMatch = null;
+    let formaPagamento = null; // débito, crédito ou Pix, para o histórico
 
     const mpToken = await this.paymentSettingsService.getMercadoPagoAccessToken();
 
@@ -824,6 +823,11 @@ export class OrderService {
           status: fetched.status ?? orderData.status,
           external_reference: fetched.external_reference ?? orderData.external_reference,
         };
+        if (["processed", "refunded"].includes(fetched.status)) {
+          formaPagamento =
+            mpOrderPaymentType(fetched) ??
+            (await this.#fetchMercadoPagoOrderPaymentType(fetched, mpToken));
+        }
       } else {
         statusFromPayload = true;
       }
@@ -881,6 +885,7 @@ export class OrderService {
           const client = new MercadoPagoConfig({ accessToken: mpToken });
           const paymentApi = new MPPayment(client);
           const paymentData = await paymentApi.get({ id: rawPaymentId });
+          formaPagamento = mpPaymentType(paymentData);
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
           const rawRef =
             paymentData.external_reference ||
@@ -1048,6 +1053,7 @@ export class OrderService {
           const client = new MercadoPagoConfig({ accessToken: mpToken });
           const paymentApi = new MPPayment(client);
           const paymentData = await paymentApi.get({ id: String(paymentId) });
+          formaPagamento = mpPaymentType(paymentData);
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
           orderId = orderId || (await this.#ownOrderRef(paymentData.external_reference));
           externalId = String(paymentData.id ?? paymentId);
@@ -1083,6 +1089,7 @@ export class OrderService {
               const searchData = await searchResp.json();
               const latestPayment = searchData?.results?.[0];
               if (latestPayment) {
+                formaPagamento = mpPaymentType(latestPayment);
                 providerStatus = (
                   latestPayment.status ?? "pending"
                 ).toLowerCase();
@@ -1127,6 +1134,7 @@ export class OrderService {
           const paymentData = await paymentApi.get({
             id: String(rawPaymentId),
           });
+          formaPagamento = mpPaymentType(paymentData);
           providerStatus = (paymentData.status ?? "pending").toLowerCase();
           orderId = orderId || (await this.#ownOrderRef(paymentData.external_reference));
           externalId = String(paymentData.id ?? rawPaymentId);
@@ -1202,7 +1210,7 @@ export class OrderService {
       orderId,
       externalId: externalId || null,
       status: paymentStatus,
-      payload,
+      payload: formaPagamento ? { ...payload, formaPagamento } : payload,
       amount: order.total,
     });
 
@@ -2058,6 +2066,23 @@ export class OrderService {
       }
     }
     return { ok: true };
+  }
+
+  // A order nem sempre diz se foi débito, crédito ou Pix: aí pergunta ao
+  // pagamento dela. É só para o histórico, então falhar não trava a aprovação.
+  async #fetchMercadoPagoOrderPaymentType(mpOrder, mpToken) {
+    const reference = mpOrder?.transactions?.payments?.[0]?.reference_id;
+    if (!/^\d+$/.test(String(reference ?? ""))) return null;
+    try {
+      const response = await fetch(`${MP_API}/v1/payments/${reference}`, {
+        headers: { Authorization: `Bearer ${mpToken}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      return response.ok ? mpPaymentType(await response.json()) : null;
+    } catch (error) {
+      console.warn(`[mp-order] Forma de pagamento de ${mpOrder.id}:`, error.message);
+      return null;
+    }
   }
 
   async #fetchMercadoPagoOrder(mpOrderId, mpToken) {

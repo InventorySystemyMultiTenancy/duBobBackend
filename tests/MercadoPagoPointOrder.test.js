@@ -111,6 +111,44 @@ describe("maquininha Mercado Pago Point (API de Orders)", () => {
     expect(result.paymentStatus).toBe("APROVADO");
   });
 
+  it("grava débito, crédito ou Pix sem trocar a forma do pedido", async () => {
+    const pedido = pedidoTotem();
+    fetch.mockResolvedValue(
+      jsonResponse(200, mpOrder(pedido, {
+        transactions: { payments: [{ payment_method: { id: "debmaster", type: "debit_card" } }] },
+      })),
+    );
+    const { service, orderRepository, paymentRepository } = montar(pedido);
+
+    await service.getOrderById(pedido.id);
+
+    expect(paymentRepository.upsertFromWebhook.mock.calls[0][0].payload.formaPagamento).toBe("DEBITO");
+    expect(orderRepository.updatePaymentStatus).toHaveBeenCalledWith(pedido.id, "APROVADO");
+  });
+
+  it("busca a forma no pagamento quando a order não informa, e aprova mesmo se falhar", async () => {
+    for (const falha of [false, true]) {
+      const pedido = pedidoTotem();
+      fetch.mockImplementation(async (url) => {
+        if (!String(url).includes("/v1/payments/")) {
+          return jsonResponse(200, mpOrder(pedido, {
+            transactions: { payments: [{ reference_id: "123" }] },
+          }));
+        }
+        if (falha) throw new Error("sem rede");
+        return jsonResponse(200, { payment_type_id: "bank_transfer" });
+      });
+      const { service, orderRepository, paymentRepository } = montar(pedido);
+
+      await service.getOrderById(pedido.id);
+
+      expect(paymentRepository.upsertFromWebhook.mock.calls[0][0].payload.formaPagamento).toBe(
+        falha ? undefined : "PIX",
+      );
+      expect(orderRepository.updatePaymentStatus).toHaveBeenCalledWith(pedido.id, "APROVADO");
+    }
+  });
+
   it("não mexe no pedido enquanto a maquininha não terminou", async () => {
     const pedido = pedidoTotem();
     fetch.mockResolvedValue(jsonResponse(200, { id: MP_ORDER, status: "at_terminal" }));

@@ -1,4 +1,5 @@
 import { prisma } from "../lib/prisma.js";
+import { storedPaymentType } from "../lib/terminalPaymentType.js";
 import { isExternalMotoboy } from "../lib/externalMotoboy.js";
 
 export class OrderRepository {
@@ -1054,6 +1055,8 @@ export class OrderRepository {
     const items = await this._fetchItemsForOrders(orderIds);
     const payments = await this._fetchPaymentsForOrders(orderIds);
 
+    const paymentByOrder = new Map(payments.map((p) => [p.orderId, p]));
+
     return orders.map((o) => ({
       ...o,
       user: o.userId ? { id: o.userId, name: o.userName } : null,
@@ -1073,7 +1076,9 @@ export class OrderRepository {
           }
         : null,
       items: items.filter((i) => i.orderId === o.id),
-      payment: payments.find((p) => p.orderId === o.id) ?? null,
+      payment: paymentByOrder.get(o.id) ?? null,
+      // Débito, crédito ou Pix na maquininha (null = a operadora não informou)
+      terminalPaymentType: storedPaymentType(paymentByOrder.get(o.id)),
     }));
   }
 

@@ -38,7 +38,7 @@ function buildService({
     { findAll: vi.fn().mockResolvedValue([]) },
     paymentSettingsService,
   );
-  return { service, orderRepository, paymentRepository };
+  return { service, client, orderRepository, paymentRepository };
 }
 
 const intent = (email, sentAt) => `sumup-user:${email}:${sentAt}`;
@@ -64,6 +64,18 @@ describe("SumUpPaymentService.syncAwaitingOrders", () => {
 
     expect(await service.syncAwaitingOrders()).toBe(1);
     expect(orderRepository.updatePaymentStatus).toHaveBeenCalledWith("B", "APROVADO");
+  });
+
+  it("completa o pagamento com débito ou crédito da venda", async () => {
+    const now = Date.now();
+    const { service, client, paymentRepository } = buildService({
+      orders: [{ id: "A", total: "25.00", terminalIntentId: intent("t@x.com", now - MINUTE) }],
+      transactions: [{ id: "tx1", status: "SUCCESSFUL", amount: 25, user: "t@x.com" }],
+    });
+    client.getTransactionById = vi.fn().mockResolvedValue({ process_as: "DEBIT" });
+
+    expect(await service.syncAwaitingOrders()).toBe(1);
+    expect(paymentRepository.upsertFromWebhook.mock.lastCall[0].payload.formaPagamento).toBe("DEBITO");
   });
 
   it("não aprova com valor diferente, outro usuário ou venda já usada", async () => {

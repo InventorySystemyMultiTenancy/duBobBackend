@@ -4,6 +4,7 @@ import { PaymentRepository } from "../repositories/PaymentRepository.js";
 import { SumUpOperatorRepository } from "../repositories/SumUpOperatorRepository.js";
 import { UserRepository } from "../repositories/UserRepository.js";
 import { PaymentSettingsService } from "./PaymentSettingsService.js";
+import { sumUpPaymentType } from "../lib/terminalPaymentType.js";
 import { emitPaymentUpdated } from "../realtime/socketServer.js";
 
 // Nada aqui depende de webhook: o status vem sempre de consulta à API da SumUp.
@@ -350,10 +351,32 @@ export class SumUpPaymentService {
       }
 
       await this.#approve(order, externalId, transaction, order.intent.email);
+      await this.#saveSaleType(client, merchantCode, order, externalId, transaction);
       awaiting.splice(awaiting.indexOf(order), 1);
       matched += 1;
     }
     return matched;
+  }
+
+  // A lista de vendas não diz débito ou crédito: busca a venda e completa o
+  // pagamento já aprovado. É só para o histórico, então falhar não atrapalha.
+  async #saveSaleType(client, merchantCode, order, externalId, transaction) {
+    if (sumUpPaymentType(transaction)) return;
+    try {
+      const sale = await client.getTransactionById(merchantCode, transaction.id);
+      const formaPagamento = sumUpPaymentType(sale);
+      if (!formaPagamento) return;
+      await this.paymentRepository.upsertFromWebhook({
+        orderId: order.id,
+        provider: "SUMUP",
+        externalId,
+        status: "APROVADO",
+        payload: { ...transaction, formaPagamento },
+        amount: order.total,
+      });
+    } catch (error) {
+      console.warn(`[SumUp] Forma de pagamento de ${externalId}:`, error.message);
+    }
   }
 
   #matchOrder(awaiting, transaction) {

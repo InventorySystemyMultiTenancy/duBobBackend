@@ -147,6 +147,12 @@ export class SumUpClient {
     }
   }
 
+  // Venda pelo id: traz "process_as" (débito ou crédito), que a lista não tem.
+  async getTransactionById(merchantCode, transactionId) {
+    const query = new URLSearchParams({ id: transactionId });
+    return this.request("GET", `/v2.1/merchants/${merchantCode}/transactions?${query}`);
+  }
+
   // Checkout online (delivery). Com hostedCheckout a SumUp devolve
   // hosted_checkout_url, uma página de cartão hospedada por ela.
   async createCheckout(merchantCode, { amount, reference, description, redirectUrl, hostedCheckout }) {
