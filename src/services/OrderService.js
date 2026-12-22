@@ -698,8 +698,7 @@ export class OrderService {
     if (
       delivery &&
       order.status === "RECEBIDO" &&
-      !order.externalPayload?.aceite &&
-      !order.externalPayload?.confirmado // confirmado no iFood
+      !order.externalPayload?.aceite
     ) {
       throw new AppError("Aceite o pedido no Painel Delivery primeiro.", 409);
     }

@@ -8,7 +8,6 @@ import {
   emitOrderCreated,
   emitOrderStatusUpdated,
   emitOrderUpdated,
-  emitOrderAccepted,
   emitPaymentUpdated,
 } from "../realtime/socketServer.js";
 import { IfoodClient } from "./IfoodClient.js";
@@ -36,7 +35,6 @@ const KEYS = {
   clientId: "ifood_client_id",
   clientSecret: "ifood_client_secret",
   merchantId: "ifood_merchant_id",
-  autoConfirmar: "ifood_auto_confirmar",
 };
 
 const PAYMENT_LABELS = {
@@ -246,12 +244,11 @@ export class IfoodService {
   }
 
   async lerConfig() {
-    const [ativo, clientId, secretEnc, merchantId, autoConfirmar] = await Promise.all([
+    const [ativo, clientId, secretEnc, merchantId] = await Promise.all([
       this.#get(KEYS.ativo),
       this.#get(KEYS.clientId),
       this.#get(KEYS.clientSecret),
       this.#get(KEYS.merchantId),
-      this.#get(KEYS.autoConfirmar),
     ]);
     let clientSecret = null;
     if (secretEnc) {
@@ -266,8 +263,6 @@ export class IfoodService {
       clientId: clientId || process.env.IFOOD_CLIENT_ID || null,
       clientSecret: clientSecret || process.env.IFOOD_CLIENT_SECRET || null,
       merchantId: merchantId || process.env.IFOOD_MERCHANT_ID || null,
-      // Sem confirmar, o iFood cancela o pedido sozinho em poucos minutos
-      autoConfirmar: autoConfirmar !== "false",
     };
   }
 
@@ -289,7 +284,6 @@ export class IfoodService {
         ativo: config.ativo,
         clientId: config.clientId,
         merchantId: config.merchantId,
-        autoConfirmar: config.autoConfirmar,
         clientSecretConfigurado: Boolean(config.clientSecret),
         clientSecretMascarado: config.clientSecret
           ? `${config.clientSecret.slice(0, 4)}••••${config.clientSecret.slice(-4)}`
@@ -320,9 +314,6 @@ export class IfoodService {
         throw new AppError("Merchant ID inválido (copie o ID da loja no Portal do Parceiro).", 422);
       }
       await this.settings.set(KEYS.merchantId, merchantId);
-    }
-    if (payload.autoConfirmar !== undefined) {
-      await this.settings.set(KEYS.autoConfirmar, String(payload.autoConfirmar === true));
     }
     if (payload.ativo !== undefined) {
       const ativo = payload.ativo === true;
@@ -388,7 +379,7 @@ export class IfoodService {
       const handled = [];
       for (const event of events) {
         try {
-          await this.#handleEvent(client, config, event);
+          await this.#handleEvent(client, event);
           handled.push(event.id);
           this.#registrarEvento(event, "ok");
         } catch (error) {
@@ -410,14 +401,15 @@ export class IfoodService {
     }
   }
 
-  async #handleEvent(client, config, event) {
+  async #handleEvent(client, event) {
     const code = String(event.code ?? "").toUpperCase();
     const fullCode = String(event.fullCode ?? "").toUpperCase();
     if (!event.orderId) return;
 
     if (code === "PLC" || fullCode === "PLACED") {
+      // Nunca confirma sozinho: o pedido espera alguém aceitar no Painel
+      // Delivery (sem aceite, o iFood cancela em poucos minutos).
       await this.importarPedido(client, event.orderId);
-      if (config.autoConfirmar) await this.#confirmar(client, event.orderId);
       return;
     }
 
@@ -425,16 +417,9 @@ export class IfoodService {
     if (!local) return;
 
     if (code === "CFM" || fullCode === "CONFIRMED") {
-      // Confirmado no iFood (pelo painel ou direto no app do iFood): conta
-      // como aceito no Painel Delivery e já entra em preparo
-      const patch = {};
-      if (!local.externalPayload?.confirmado) patch.confirmado = true;
-      if (!local.externalPayload?.aceite) {
-        patch.aceite = { em: new Date().toISOString(), por: "iFood" };
-      }
-      if (Object.keys(patch).length) await this.#updateMeta(local, patch);
-      if (local.status === "RECEBIDO") await this.#setStatus(local, "PREPARANDO");
-      if (patch.aceite) emitOrderAccepted({ orderId: local.id, userId: local.userId, aceito: true });
+      // Só registra que o iFood já está confirmado (pelo painel ou direto no
+      // app do iFood). Quem aceita e manda preparar é o Painel Delivery.
+      if (!local.externalPayload?.confirmado) await this.#updateMeta(local, { confirmado: true });
       return;
     }
 
@@ -497,9 +482,8 @@ export class IfoodService {
     return rows[0] ?? null;
   }
 
-  // Confirma uma vez só. Falha temporária (rede, 5xx, 429) lança erro para o
-  // evento PLC ficar sem ack e a confirmação ser tentada de novo na próxima
-  // consulta; recusa definitiva (4xx, ex.: pedido já cancelado) só registra.
+  // Garantia quando o preparo começa e o iFood ainda não foi confirmado.
+  // Recusa definitiva (4xx, ex.: pedido já cancelado) só registra.
   async #confirmar(client, externalId) {
     const local = await this.#findLocalOrder(externalId);
     if (!local || local.externalPayload?.confirmado) return;
@@ -547,8 +531,8 @@ export class IfoodService {
     return { local, client };
   }
 
-  // Aceite no Painel Delivery: confirma no iFood se ainda não foi confirmado
-  // (com "Confirmar pedidos automaticamente" ligado, já foi).
+  // Aceite no Painel Delivery: confirma no iFood, a não ser que já tenham
+  // confirmado direto no app do iFood.
   async confirmarPedido(orderId) {
     const { local, client } = await this.#context(orderId);
     if (local.status === "CANCELADO") throw new AppError("O pedido foi cancelado no iFood.", 409);
