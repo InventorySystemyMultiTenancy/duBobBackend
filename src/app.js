@@ -269,7 +269,18 @@ app.post("/api/auth/totem/cpf", authLimiter, (req, res, next) =>
   authController.loginTotemByCpf(req, res, next),
 );
 
-app.post("/api/auth/totem/guest", authLimiter, (req, res, next) =>
+// Convidado não tem senha para adivinhar, e a loja inteira (totens e celulares
+// no Wi-Fi) sai pelo mesmo IP: o limite do login travaria o atendimento.
+const guestLimiter = rateLimit({
+  windowMs: 15 * 60 * 1000,
+  max: 150,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: {
+    error: { message: "Muitas tentativas. Tente novamente em 15 minutos." },
+  },
+});
+app.post("/api/auth/totem/guest", guestLimiter, (req, res, next) =>
   authController.createTotemGuest(req, res, next),
 );
 
