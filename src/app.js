@@ -493,6 +493,7 @@ app.post(
     "ATENDENTE",
     "COZINHA",
     "COZINHA_DELIVERY",
+    "PAINEL_DELIVERY",
     "MOTOBOY",
   ),
   (req, res, next) => orderController.confirmDelivery(req, res, next),

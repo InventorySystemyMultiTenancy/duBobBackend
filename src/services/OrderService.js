@@ -73,8 +73,9 @@ const withoutCpf = (notes) =>
         .filter((part) => !/^\s*CPF na nota:/i.test(part))
         .join("|");
 
-// O que a TV do salão precisa: número, nome do cliente e status
-const TV_NOTE_PARTS = /^\s*(Cliente:|Pedido no Caixa|Pedido feito no Totem|Pedido iFood #)/i;
+// O que a TV do salão precisa: número, nome do cliente, status e, no iFood, se
+// o cliente retira no balcão (a TV só mostra totem e retirada)
+const TV_NOTE_PARTS = /^\s*(Cliente:|Pedido no Caixa|Pedido feito no Totem|Pedido iFood #|Retirada no balcão\s*$)/i;
 function tvView(o) {
   return {
     id: o.id,
@@ -686,17 +687,14 @@ export class OrderService {
 
     const delivery = isDeliveryOrder(order);
     if (user?.role === "COZINHA" && delivery) {
-      throw new AppError("Pedido de delivery é da cozinha delivery.", 403);
+      throw new AppError("Pedido de delivery é do Painel Delivery.", 403);
     }
     if (user?.role === "COZINHA_DELIVERY" && !delivery) {
       throw new AppError("Pedido da loja é da cozinha do salão.", 403);
     }
-    // Painel Delivery: só despacha (motoboy pegou / cliente retirou)
-    if (user?.role === "PAINEL_DELIVERY") {
-      if (!delivery) throw new AppError("Pedido da loja não é do Painel Delivery.", 403);
-      if (!["SAIU_PARA_ENTREGA", "ENTREGUE"].includes(nextStatus)) {
-        throw new AppError("O preparo é com a cozinha delivery.", 403);
-      }
+    // Painel Delivery cuida do pedido inteiro: preparo, pronto e despacho
+    if (user?.role === "PAINEL_DELIVERY" && !delivery) {
+      throw new AppError("Pedido da loja não é do Painel Delivery.", 403);
     }
     // Site e iFood só andam depois de aceitos no Painel Delivery
     if (
@@ -2154,6 +2152,9 @@ export class OrderService {
         order.assignedMotoboyId !== user.id
       ) {
         throw new AppError("Este pedido está atribuído a outro motoboy.", 403);
+      }
+      if (user?.role === "PAINEL_DELIVERY" && !isDeliveryOrder(order)) {
+        throw new AppError("Pedido da loja não é do Painel Delivery.", 403);
       }
 
       const updatedOrder = await this.orderRepository.confirmDelivery(

@@ -56,7 +56,7 @@ describe("OrderService", () => {
     });
     await expect(
       new OrderService(repo(delivery), {}, {}).updateOrderStatus("d1", "PRONTO", { role: "COZINHA" }),
-    ).rejects.toThrow("cozinha delivery");
+    ).rejects.toThrow("Painel Delivery");
     await expect(
       new OrderService(repo(mesa), {}, {}).updateOrderStatus("m1", "PRONTO", { role: "COZINHA_DELIVERY" }),
     ).rejects.toThrow("cozinha do salão");
